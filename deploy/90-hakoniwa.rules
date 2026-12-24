@@ -1,0 +1,2 @@
+# HAKONIWA という名前の USB メモリが見えたら、思い出の置き場所にする (起動時も、後から挿したときも)
+ACTION=="add|change", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_LABEL}=="HAKONIWA", ENV{ID_FS_TYPE}=="ext4", TAG+="systemd", ENV{SYSTEMD_WANTS}+="var-lib-hakoniwa-data.mount"

@@ -1,0 +1,29 @@
+[Unit]
+Description=hakoniwa kiosk (cage + hakoniwa)
+After=systemd-user-sessions.service getty@tty1.service var-lib-hakoniwa-data.mount
+Conflicts=getty@tty1.service
+# 何度落ちても再起動をあきらめない
+StartLimitIntervalSec=0
+
+[Service]
+User=hakoniwa
+# tty1 上の logind セッションとして動かし、root なしで画面と入力機器を使う
+PAMName=login
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty-fail
+StandardOutput=journal
+StandardError=journal
+UtmpIdentifier=tty1
+UtmpMode=user
+# Pi には電池式の時計がないので、時刻が合うのを 20 秒まで待つ。合わなくても始める
+ExecStartPre=-/usr/bin/timeout 20 /bin/sh -c 'until [ -e /run/systemd/timesync/synchronized ]; do sleep 0.5; done'
+ExecStart=/usr/bin/cage -- /opt/hakoniwa/hakoniwa --llm /opt/hakoniwa/llm --data /var/lib/hakoniwa/data
+Restart=always
+RestartSec=2
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

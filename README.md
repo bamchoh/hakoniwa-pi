@@ -28,6 +28,23 @@ cd ~/hakoniwa
 ./pi-run.sh 600 -- --llm ~/hakoniwa/llm --data ~/hakoniwa/data          # 10 分動かして、fps などをまとめる
 ```
 
+### 電源を入れたら映るようにする
+
+`scripts/deploy.sh` で送った後、Pi で行う。ほかの表示 (gpui-kiosk、raden-kiosk) があれば、その自動起動だけを無効にする。
+
+```sh
+sudo raspi-config nonint disable_overlayfs && sudo reboot   # 書き込み保護があるときだけ。この後にもう一度 deploy.sh で送る
+cd ~/hakoniwa && sudo ./install-kiosk.sh                    # 更新も同じ。元に戻すのは --uninstall
+sudo raspi-config nonint enable_overlayfs && sudo reboot    # 保護を戻す
+```
+
+思い出は `/var/lib/hakoniwa/data` に残る。保護があるときは、`HAKONIWA` という名前の ext4 の USB メモリを挿すと、自動でそこに残る。USB メモリの準備 (中身はすべて消える):
+
+```sh
+lsblk -o NAME,SIZE,TRAN,MODEL    # USB メモリの名前を必ず確かめる
+sudo mkfs.ext4 -L HAKONIWA -E root_owner=$(id -u hakoniwa):$(id -g hakoniwa) /dev/sdX1
+```
+
 | 引数 | 意味 |
 |---|---|
 | `--llm DIR` | `llama-server` と `.gguf` のあるフォルダ。なければ、用意した文で話す |

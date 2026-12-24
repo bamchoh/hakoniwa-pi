@@ -1,0 +1,8 @@
+[Unit]
+Description=hakoniwa memories on the USB stick named HAKONIWA
+
+[Mount]
+What=/dev/disk/by-label/HAKONIWA
+Where=/var/lib/hakoniwa/data
+Type=ext4
+Options=noatime,nodev,nosuid,noexec
