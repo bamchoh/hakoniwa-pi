@@ -1,7 +1,9 @@
 //! 住人の絵。足もとの位置を原点にして、図形だけで描く。
 use crate::{
+    costume,
     paint::{Align, Face, Painter, Rect, color, mix, rect},
-    villager::{Action, Villager, Who},
+    season::Festival,
+    villager::{Action, Gear, Villager, Who},
     world::World,
 };
 
@@ -15,6 +17,8 @@ pub struct Pose {
     beat: u8,
     blink: bool,
     left: bool,
+    gear: Gear,
+    festival: Option<Festival>,
 }
 
 /// 1 周期のコマ数。
@@ -79,16 +83,26 @@ impl Pose {
             beat: (beat as u64 % u64::from(BEATS)) as u8,
             blink,
             left: v.facing_left,
+            gear: Gear::None,
+            festival: None,
         }
+    }
+
+    /// 雨具と、行事の衣装を身に付ける。
+    pub fn dress(mut self, gear: Gear, festival: Option<Festival>) -> Self {
+        // カッパのフードをかぶるときは、衣装をぬぐ
+        (self.gear, self.festival) = (gear, festival.filter(|_| gear != Gear::Raincoat));
+        self
     }
 
     /// 絵がはみ出さない範囲。
     pub fn bounds(&self) -> Rect {
         let (x, y) = (self.x, self.y);
         match self.action {
-            Action::Fish => rect(x - 64., y - 156., 272., 212.),
+            Action::Fish => rect(x - 64., y - 170., 272., 226.),
             Action::Nap => rect(x - 64., y - 170., 150., 184.),
-            _ => rect(x - 64., y - 156., 134., 170.),
+            _ if self.gear == Gear::Umbrella => rect(x - 78., y - 190., 156., 204.),
+            _ => rect(x - 64., y - 170., 134., 184.),
         }
     }
 
@@ -102,6 +116,9 @@ impl Pose {
         let c = |hex: u32| color(lit(hex, light), 1.);
         let dark = |hex: u32| color(lit(mix(hex, 0x3a2c28, 0.18), light), 1.);
         let ink = c(0x4a3a38);
+        let coat = self.gear == Gear::Raincoat;
+        // カッパは耳の形のフードまで、その子の色
+        let cover = if coat { accent } else { fur };
         let sway = self.sway();
         let walk = self.action == Action::Walk;
         let nap = matches!(self.action, Action::Nap | Action::Sleep);
@@ -118,6 +135,13 @@ impl Pose {
             &ellipse(x, ground, 34. - hop, 9. - hop * 0.3),
             color(0x1c2430, 0.2),
         );
+
+        let umbrella = self.gear == Gear::Umbrella;
+        let canopy = (x - side * 8., head - 37.);
+        if umbrella {
+            let hand = (x - side * 27., y - 16.);
+            p.lines(&[hand, (canopy.0, canopy.1 - 40.)], 4., c(0x8a6a50));
+        }
 
         // しっぽ
         match self.who {
@@ -147,17 +171,27 @@ impl Pose {
 
         // 体
         let wide = if self.who == Who::Mochi { 31. } else { 27. };
-        p.polygon(&ellipse(x, y - 27. + sink * 0.4, wide, 25.), c(fur));
-        p.polygon(
-            &ellipse(x + side * 3., y - 23. + sink * 0.4, wide * 0.64, 18.),
-            c(pale),
-        );
+        p.polygon(&ellipse(x, y - 27. + sink * 0.4, wide, 25.), c(cover));
+        if coat {
+            p.pills(
+                &[rect(x - wide - 1., y - 13., wide * 2. + 2., 8.)],
+                dark(accent),
+            );
+            for dy in [35., 22.] {
+                p.circle(x + side * 3., y - dy, 2.8, c(0xffffff));
+            }
+        } else {
+            p.polygon(
+                &ellipse(x + side * 3., y - 23. + sink * 0.4, wide * 0.64, 18.),
+                c(pale),
+            );
+        }
 
         // 耳
         for dx in [-1., 1.] {
             match self.who {
                 Who::Mochi => {
-                    p.circle(x + dx * 27., head - 25., 12., c(fur));
+                    p.circle(x + dx * 27., head - 25., 12., c(cover));
                     p.circle(x + dx * 27., head - 24., 6.5, c(0xe9b99a));
                 }
                 Who::Sora => {
@@ -171,7 +205,7 @@ impl Pose {
                             })
                             .collect()
                     };
-                    p.polygon(&ear(10., 30.), c(fur));
+                    p.polygon(&ear(10., 30.), c(cover));
                     p.polygon(&ear(5., 21.), c(0xf5b9bd));
                 }
                 Who::Tsumugi => {
@@ -182,7 +216,7 @@ impl Pose {
                             (x + dx * (8. + 5. * (1. - s)), head - 25.),
                         ]
                     };
-                    p.polygon(&ear(1.), c(fur));
+                    p.polygon(&ear(1.), c(cover));
                     p.polygon(&ear(0.45), c(0xf3a9a0));
                 }
                 Who::Nami => {}
@@ -190,8 +224,11 @@ impl Pose {
         }
 
         // 頭
-        p.polygon(&ellipse(x, head, 37., 32.), c(fur));
+        p.polygon(&ellipse(x, head, 37., 32.), c(cover));
         let look = side * 6.;
+        if coat {
+            p.polygon(&ellipse(x + look * 0.6, head + 4., 32., 26.), c(fur));
+        }
         match self.who {
             Who::Nami => {
                 for dx in [-12., 12.] {
@@ -200,7 +237,12 @@ impl Pose {
                 p.polygon(&ellipse(x + look, head + 12., 22., 15.), c(pale));
             }
             Who::Tsumugi => {
-                for (dx, w) in [(-10., 4.), (0., 5.), (10., 4.)] {
+                for (dx, w) in if coat {
+                    [].as_slice()
+                } else {
+                    &[(-10., 4.), (0., 5.), (10., 4.)]
+                } {
+                    let (dx, w): (f32, f32) = (*dx, *w);
                     let top = head - 31. + f32::abs(dx) * 0.2;
                     p.polygon(&ellipse(x + dx, top + 8., w * 0.55, 8.), dark(0xd98b3a));
                 }
@@ -253,16 +295,30 @@ impl Pose {
         }
 
         // 首に巻いた布
-        p.pills(&[rect(x - 20., head + 26., 40., 9.)], c(accent));
-        p.polygon(&ellipse(x - side * 13., head + 37., 5., 8.), c(accent));
+        if !coat {
+            p.pills(&[rect(x - 20., head + 26., 40., 9.)], c(accent));
+            p.polygon(&ellipse(x - side * 13., head + 37., 5., 8.), c(accent));
+        }
+        if let Some(festival) = self.festival {
+            costume::draw(festival, self.who, p, light, (x, head, side));
+        }
 
         self.arms(p, light, (x, y, head, side));
+        if umbrella {
+            canopy_over(p, canopy, accent, light);
+        }
     }
 
     /// 腕と、手に持つ物。
     fn arms(&self, p: &mut Painter, light: Light, (x, y, head, side): (f32, f32, f32, f32)) {
         let c = |hex: u32| color(lit(hex, light), 1.);
-        let arm = c(mix(look(self.who).fur, 0x3a2c28, 0.08));
+        let Look { fur, accent, .. } = look(self.who);
+        let sleeve = if self.gear == Gear::Raincoat {
+            accent
+        } else {
+            fur
+        };
+        let arm = c(mix(sleeve, 0x3a2c28, 0.08));
         let sway = self.sway();
         let hand = |p: &mut Painter, dx: f32, dy: f32| {
             p.polygon(&ellipse(x + dx, y + dy, 8., 9.), arm);
@@ -351,6 +407,41 @@ impl Pose {
     }
 }
 
+/// 顔と衣装の見える、すきとおった傘。
+fn canopy_over(p: &mut Painter, (x, y): (f32, f32), accent: u32, light: Light) {
+    let top = y - 40.;
+    let mut dome: Vec<_> = (0..=20)
+        .map(|i| (i as f32 * 9.).to_radians().sin_cos())
+        .map(|(s, k)| (x - k * 62., y - s * 40.))
+        .collect();
+    for i in (0..4).rev() {
+        // ふちは、骨の間で少し上がる
+        let left = x - 62. + i as f32 * 31.;
+        dome.extend([(left + 23., y - 5.), (left + 8., y - 5.), (left, y)]);
+    }
+    p.polygon(&dome, color(lit(mix(accent, 0xffffff, 0.35), light), 0.5));
+    let line = color(lit(accent, light), 0.95);
+    for end in [-31., 0., 31.] {
+        let rib: Vec<_> = (0..=8)
+            .map(|i| i as f32 / 8.)
+            .map(|t| {
+                (
+                    x + end * (t * 1.57).sin(),
+                    top + 40. * (1. - (t * 1.57).cos()),
+                )
+            })
+            .collect();
+        p.lines(&rib, 1.8, line);
+    }
+    let edge: Vec<_> = dome[..=20].to_vec();
+    p.lines(&edge, 3.4, line);
+    p.lines(&[(x, top - 7.), (x, top)], 4., c_dark(accent, light));
+}
+
+fn c_dark(hex: u32, light: Light) -> raden::Rgba32 {
+    color(lit(mix(hex, 0x3a2c28, 0.4), light), 1.)
+}
+
 /// 寝息の z。
 pub fn zzz(p: &mut Painter, x: f32, y: f32, beat: u8, light: Light) {
     for i in 0..3u8 {
@@ -400,8 +491,11 @@ pub struct Bubbles {
     lines: Vec<String>,
     /// 考え中の点の数。
     dots: u8,
+    /// 口もと。しっぽの先が来る所。
     x: f32,
     y: f32,
+    /// ほかの吹き出しをよけて動かした分。
+    shift: (f32, f32),
 }
 
 const SIZE: f32 = 28.;
@@ -422,7 +516,19 @@ impl Bubbles {
             lines,
             x: v.pos.0.round(),
             y: (v.pos.1 - if v.who == Who::Sora { 150. } else { 124. }).round(),
+            shift: (0., 0.),
         })
+    }
+
+    /// 傘や衣装にかからない高さまで上げる。
+    pub fn above(mut self, pose: &Pose) -> Self {
+        let tall = match (pose.gear, pose.festival) {
+            (Gear::Umbrella, _) => 182.,
+            (_, Some(_)) => 154.,
+            _ => 0.,
+        };
+        self.y = self.y.min((pose.y - tall).round());
+        self
     }
 
     fn frame(&self) -> Rect {
@@ -430,26 +536,42 @@ impl Bubbles {
         let w = columns.map_or(84., |n| n as f32 * SIZE + 44.);
         let h = self.lines.len().max(1) as f32 * SIZE * 1.4 + 22.;
         let x = (self.x - w / 2.).clamp(16., 1904. - w);
-        rect(x, (self.y - h - 14.).max(16.), w, h)
+        let y = (self.y - h - 14.).max(16.);
+        rect(x + self.shift.0, y + self.shift.1, w, h)
     }
 
     pub fn bounds(&self) -> Rect {
         let f = self.frame();
-        rect(f.x - 3., f.y - 3., f.w + 6., f.h + 24.)
+        let bottom = (f.y + f.h + 18.).max(self.tip(f).1 + 3.);
+        rect(f.x - 3., f.y - 3., f.w + 6., bottom - f.y + 3.)
+    }
+
+    /// しっぽの先。上へよけたときは、話している子まで伸ばす。
+    fn tip(&self, f: Rect) -> (f32, f32) {
+        let x = self.x.clamp(f.x + 30., f.x + f.w - 30.);
+        let near = f.y + f.h + 15.;
+        (
+            x,
+            if self.shift.1 < 0. {
+                near.max(self.y + 1.)
+            } else {
+                near
+            },
+        )
     }
 
     pub fn draw(&self, p: &mut Painter) {
         let f = self.frame();
         let (paper, ink) = (color(0xfffaf0, 0.97), color(0x5a4a44, 1.));
         let base = f.y + f.h;
-        let tail = self.x.clamp(f.x + 30., f.x + f.w - 30.);
+        let (tail, tip) = self.tip(f);
         p.rect(rect(f.x, f.y + 3., f.w, f.h), 24., color(0x2a2430, 0.16));
         p.rect(f, 24., paper);
         p.polygon(
             &[
                 (tail - 11., base - 1.),
                 (tail + 11., base - 1.),
-                (tail, base + 15.),
+                (tail, tip),
             ],
             paper,
         );
@@ -465,6 +587,68 @@ impl Bubbles {
             p.text(f.x + 22., y, SIZE, Face::Regular, Align::Left, ink, line);
         }
     }
+}
+
+/// すき間が `gap` より狭いか。
+fn overlap(a: Rect, b: Rect, gap: f32) -> bool {
+    a.x < b.x + b.w + gap && b.x < a.x + a.w + gap && a.y < b.y + b.h + gap && b.y < a.y + a.h + gap
+}
+
+/// 重なった吹き出しを離す。
+pub fn arrange(list: &mut [Bubbles]) {
+    const GAP: f32 = 8.;
+    list.sort_by(|a, b| a.x.total_cmp(&b.x));
+    // まず、しっぽが届く範囲で左右に離す
+    for j in 1..list.len() {
+        let i = j - 1;
+        let (a, b) = (list[i].frame(), list[j].frame());
+        if !overlap(a, b, GAP) {
+            continue;
+        }
+        let need = a.x + a.w + GAP - b.x;
+        let left = (a.x + a.w - 30. - list[i].x).min(a.x - 16.).max(0.);
+        let right = (list[j].x - b.x - 30.).min(1904. - b.x - b.w).max(0.);
+        if left + right < need {
+            continue;
+        }
+        let by = (need / 2.).max(need - right).min(left).round();
+        list[i].shift.0 -= by;
+        list[j].shift.0 += (need - by).ceil();
+    }
+    // 残りは、手前の子のものから順に置き、後のものを上へずらす
+    list.sort_by(|a, b| b.y.total_cmp(&a.y));
+    for i in 1..list.len() {
+        let f = list[i].frame();
+        let placed: Vec<Rect> = list[..i].iter().map(Bubbles::frame).collect();
+        if !placed.iter().any(|o| overlap(f, *o, GAP)) {
+            continue;
+        }
+        // 置いたものの上か横のうち、いちばん近い空き
+        let spots = placed.iter().flat_map(|o| {
+            let above = o.y - GAP - f.h;
+            let (left, right) = (o.x - GAP - f.w, o.x + o.w + GAP);
+            [
+                (f.x, above),
+                (o.x, above),
+                (left, o.y),
+                (right, o.y),
+                (left, f.y),
+                (right, f.y),
+            ]
+        });
+        let free = spots.filter(|(x, y)| {
+            let r = rect(*x, *y, f.w, f.h);
+            let on_screen = *x >= 16. && *x + f.w <= 1904. && *y >= 4.;
+            on_screen && !placed.iter().any(|o| overlap(r, *o, GAP - 1.))
+        });
+        let far = |(x, y): (f32, f32)| (x - f.x).hypot(y - f.y);
+        if let Some((x, y)) = free.min_by(|a, b| far(*a).total_cmp(&far(*b))) {
+            list[i].shift.0 += x - f.x;
+            list[i].shift.1 += y - f.y;
+        }
+    }
+    // 上へよけたものを先に描き、長いしっぽがほかの文にかからないようにする
+    list.sort_by(|a, b| a.frame().y.total_cmp(&b.frame().y));
 }
 
 /// 読みやすい所で折り返す。「、」の後があれば、そこを選ぶ。
@@ -561,6 +745,42 @@ mod tests {
     }
 
     #[test]
+    fn umbrellas_raincoats_and_costumes_show_and_fit() {
+        let festivals = Festival::ALL.map(|f| (Gear::None, Some(f)));
+        let rainy = [
+            (Gear::Umbrella, None),
+            (Gear::Raincoat, None),
+            (Gear::Umbrella, Some(Festival::Moon)),
+        ];
+        for who in Who::ALL {
+            let mut v = world().get(who).clone();
+            v.pos = (900., 600.);
+            for action in [Action::Walk, Action::Chat(Who::Mochi), Action::Fish] {
+                v.action = action;
+                let mut seen = vec![paint(|p| Pose::new(&v, 0.8).draw(p, DAY))];
+                for (gear, festival) in festivals.into_iter().chain(rainy) {
+                    if gear == Gear::Umbrella && action == Action::Fish {
+                        continue;
+                    }
+                    for left in [false, true] {
+                        v.facing_left = left;
+                        let pose = Pose::new(&v, 0.8).dress(gear, festival);
+                        let data = paint(|p| pose.draw(p, DAY));
+                        assert!(
+                            inside(&data, pose.bounds()),
+                            "{who:?} {gear:?} {festival:?}"
+                        );
+                        if !left {
+                            assert!(!seen.contains(&data), "{who:?} {gear:?} {festival:?}");
+                            seen.push(data);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn hit_prefers_the_one_in_front() {
         let mut w = world();
         for (v, pos) in
@@ -595,6 +815,63 @@ mod tests {
             );
             assert!(inside(&paint(|p| b.draw(p)), r));
         }
+    }
+
+    #[test]
+    fn bubbles_never_cover_each_other() {
+        // (話している子の足もと, 文の長さ)
+        let cases: [&[((f32, f32), usize)]; 6] = [
+            &[((900., 560.), 28), ((980., 560.), 28)],
+            &[((900., 560.), 12), ((900., 570.), 28)],
+            &[((60., 500.), 28), ((120., 500.), 28)],
+            &[((1880., 480.), 28), ((1820., 500.), 28)],
+            &[((860., 560.), 28), ((900., 600.), 0), ((960., 570.), 28)],
+            &[
+                ((900., 420.), 28),
+                ((940., 430.), 28),
+                ((980., 420.), 28),
+                ((1000., 440.), 28),
+            ],
+        ];
+        for case in cases {
+            let mut list: Vec<_> = case
+                .iter()
+                .zip(world().villagers.iter())
+                .map(|((pos, count), v)| {
+                    let mut v = v.clone();
+                    v.pos = *pos;
+                    v.thinking = if *count == 0 { 1. } else { 0. };
+                    let text = "あ".repeat(*count);
+                    v.bubble = Some(crate::villager::Bubble { text, left: 5. });
+                    Bubbles::new(&v, 0.).unwrap()
+                })
+                .collect();
+            arrange(&mut list);
+            for (i, a) in list.iter().enumerate() {
+                let (r, f) = (a.bounds(), a.frame());
+                assert!(
+                    r.x >= 0. && r.y >= 0. && r.x + r.w <= 1920.,
+                    "{case:?} {r:?}"
+                );
+                assert!(inside(&paint(|p| a.draw(p)), r), "{case:?}");
+                for b in &list[i + 1..] {
+                    assert!(!overlap(f, b.frame(), 0.), "{case:?} {f:?} {:?}", b.frame());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_lone_bubble_stays_put() {
+        let mut v = world().get(Who::Nami).clone();
+        v.bubble = Some(crate::villager::Bubble {
+            text: "いい天気です。".into(),
+            left: 5.,
+        });
+        let mut list = vec![Bubbles::new(&v, 0.).unwrap()];
+        let before = list[0].frame();
+        arrange(&mut list);
+        assert_eq!(list[0].frame(), before);
     }
 
     #[test]

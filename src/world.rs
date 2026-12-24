@@ -1,6 +1,7 @@
 //! 島の進行。描画も言語モデルも知らない。
 use serde::{Deserialize, Serialize};
 
+use crate::season::{Festival, festival};
 use crate::villager::{Action, Bubble, Needs, Place, Villager, Who};
 
 /// 歩く速さ (画素/秒)。
@@ -46,6 +47,8 @@ pub enum EventKind {
     RainStarted,
     SnowStarted,
     Walked,
+    /// 行事を楽しんだ。
+    Enjoyed(Festival),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -64,6 +67,10 @@ pub struct World {
     pub fixed: Option<Weather>,
     /// 本当の天気。分かっている間は、島もこれに合わせる。
     pub real: Option<Weather>,
+    /// 積もった雪。0〜1。
+    pub snow: f32,
+    /// 行事を最後に楽しんだ日。
+    enjoyed: [i32; 4],
     /// 相手の選びやすさ。0〜100。
     pub friendship: [[u8; 4]; 4],
     seed: u64,
@@ -253,6 +260,8 @@ impl World {
             clock,
             fixed: None,
             real: None,
+            snow: 0.,
+            enjoyed: [i32::MIN; 4],
             friendship: [[30; 4]; 4],
             seed,
             rng: Rng::new(seed),
@@ -331,8 +340,25 @@ impl World {
                 }
             }
         }
+        // 1 時間で積もり、3 時間でとける
+        let change = if weather == Weather::Snow {
+            1.
+        } else {
+            -1. / 3.
+        };
+        self.snow = (self.snow + dt / 3600. * change).clamp(0., 1.);
         for who in Who::ALL {
             self.live(who, dt, &mut kinds);
+        }
+        if let Some(festival) = festival(clock.day) {
+            for who in Who::ALL {
+                let v = self.get(who);
+                let there = v.place == Place::Plaza && v.route.is_empty();
+                if there && v.action != Action::Sleep && self.enjoyed[who as usize] != clock.day {
+                    self.enjoyed[who as usize] = clock.day;
+                    kinds.push((who, EventKind::Enjoyed(festival)));
+                }
+            }
         }
         let event = |(who, kind)| Event {
             day: clock.day,
@@ -772,6 +798,45 @@ mod tests {
             }
         });
         assert!(naps > 0);
+    }
+
+    #[test]
+    fn snow_piles_up_and_melts() {
+        let mut w = World::new(at(9.), 6);
+        w.fixed = Some(Weather::Snow);
+        live(&mut w, 9., 0.5, |_, _| {});
+        assert!(w.snow > 0.2 && w.snow < 0.9, "{}", w.snow);
+        live(&mut w, 9.5, 1.5, |_, _| {});
+        assert_eq!(w.snow, 1.);
+        w.fixed = Some(Weather::Cloudy);
+        live(&mut w, 11., 1., |_, _| {});
+        assert!(w.snow > 0.3 && w.snow < 1., "{}", w.snow);
+        live(&mut w, 12., 6., |_, _| {});
+        assert_eq!(w.snow, 0.);
+    }
+
+    #[test]
+    fn everyone_enjoys_a_festival_once_a_day() {
+        let count = |day: i32| {
+            let mut w = World::new(Clock { day, hour: 9. }, 6);
+            let mut seen = vec![];
+            for i in 0..36_000 * 3 {
+                let hour = 9. + i as f32 / 36_000.;
+                let events = w.step(0.1, Clock { day, hour });
+                let fun = events
+                    .iter()
+                    .filter(|e| matches!(e.kind, EventKind::Enjoyed(_)));
+                seen.extend(fun.map(|e| (e.who, e.kind)));
+            }
+            seen
+        };
+        // 1970 年 1 月 2 日はお正月、4 月 21 日は何もない日
+        let seen = count(1);
+        for who in Who::ALL {
+            let mine: Vec<_> = seen.iter().filter(|s| s.0 == who).collect();
+            assert_eq!(mine, [&(who, EventKind::Enjoyed(Festival::NewYear))]);
+        }
+        assert_eq!(count(110), []);
     }
 
     #[test]

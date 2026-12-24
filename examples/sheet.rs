@@ -1,10 +1,13 @@
-//! 住人の行動の一覧と、吹き出し、カードの見本を作る。 cargo run --example sheet FILE
+//! 住人の行動の一覧と、吹き出し、カードの見本を作る。 cargo run --example sheet FILE [wear]
+//!
+//! `wear` を付けると、衣装と雨具の見本になる。
 use hakoniwa::{
     card::Card,
-    chara::{Bubbles, Pose},
+    chara::{Bubbles, Pose, arrange},
     memory::{DiaryPage, Memory},
     paint::{Fonts, Painter, color, rect},
-    villager::{Action, Who},
+    season::Festival,
+    villager::{Action, Gear, Who},
     world::{Clock, World},
 };
 use raden::{Image, PipelineRuntime, PixelFormat};
@@ -34,7 +37,28 @@ fn main() {
             Pose::new(&v, 0.7).draw(&mut p, [1.; 3]);
         }
     }
-    world.villagers[0].pos = (240., 215.);
+    if std::env::args().nth(2).is_some() {
+        // 衣装と雨具
+        p.rect(rect(0., 0., 1920., 1080.), 0., color(0x9ad57e, 1.));
+        let mut wear: Vec<_> = Festival::ALL.map(|f| (Gear::None, Some(f))).to_vec();
+        wear.extend([
+            (Gear::Umbrella, None),
+            (Gear::Raincoat, None),
+            (Gear::Umbrella, Some(Festival::Christmas)),
+        ]);
+        for (row, who) in Who::ALL.into_iter().enumerate() {
+            for (column, (gear, festival)) in wear.iter().enumerate() {
+                let mut v = world.get(who).clone();
+                v.pos = (70. + column as f32 * 136., 230. + row as f32 * 262.);
+                v.action = Action::Chat(Who::Mochi);
+                let pose = Pose::new(&v, 0.7).dress(*gear, *festival);
+                pose.draw(&mut p, [1.; 3]);
+            }
+        }
+        image.write_to_file(path).unwrap();
+        return;
+    }
+    world.villagers[0].pos = (1000., 480.);
     world.say(Who::Mochi, "雨の音、心地よいだも。".into());
     world.villagers[2].pos = (1100., 480.);
     world.say(
@@ -43,11 +67,13 @@ fn main() {
     );
     world.villagers[3].pos = (600., 1010.);
     world.think(Who::Nami);
-    for v in &world.villagers {
-        if let Some(b) = Bubbles::new(v, 1.2) {
-            b.draw(&mut p);
-        }
-    }
+    let mut bubbles: Vec<_> = world
+        .villagers
+        .iter()
+        .filter_map(|v| Bubbles::new(v, 1.2))
+        .collect();
+    arrange(&mut bubbles);
+    bubbles.iter().for_each(|b| b.draw(&mut p));
     let mut memory = Memory::default();
     for (day, text) in [
         (

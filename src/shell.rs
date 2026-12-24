@@ -64,6 +64,7 @@ struct Shell<S> {
     rt: PipelineRuntime,
     view: Option<View>,
     pointer: (f32, f32),
+    cursor: Cursor,
     fps: FpsCounter,
     draw_time: Duration,
     copy_time: Duration,
@@ -101,6 +102,7 @@ fn start(screen: impl Screen, max_fps: u32) -> Result<bool, Error> {
         rt: PipelineRuntime::new(),
         view: None,
         pointer: (0., 0.),
+        cursor: Cursor::new(Instant::now()),
         fps: FpsCounter::new(Instant::now()),
         draw_time: Duration::ZERO,
         copy_time: Duration::ZERO,
@@ -146,6 +148,37 @@ fn frame_delay(spent: Duration, max_fps: u32) -> Duration {
 pub fn to_design(x: f32, y: f32, width: f32, height: f32) -> (f32, f32) {
     let (s, ox, oy) = fit(width, height);
     ((x - ox.round()) / s, (y - oy.round()) / s)
+}
+
+/// 動かさずにいると隠れるマウスカーソル。
+struct Cursor {
+    moved: Instant,
+    shown: bool,
+}
+
+impl Cursor {
+    /// この間動かなければ隠す。
+    const REST: Duration = Duration::from_secs(3);
+
+    fn new(now: Instant) -> Self {
+        Self {
+            moved: now,
+            shown: true,
+        }
+    }
+
+    /// 動いた。出し直すなら `true` を返す。
+    fn wake(&mut self, now: Instant) -> bool {
+        self.moved = now;
+        !std::mem::replace(&mut self.shown, true)
+    }
+
+    /// 隠すときになったら、1 度だけ `true` を返す。
+    fn rest(&mut self, now: Instant) -> bool {
+        let hide = self.shown && now >= self.moved + Self::REST;
+        self.shown &= !hide;
+        hide
+    }
 }
 
 impl<S: Screen> Shell<S> {
@@ -299,6 +332,11 @@ impl<S: Screen> ApplicationHandler for Shell<S> {
                 view.window.request_redraw();
             }
         }
+        if self.cursor.rest(now)
+            && let Some(view) = &self.view
+        {
+            view.window.set_cursor_visible(false);
+        }
         // 描く合図が来ないのは、画面が消えているとき
         let second = Duration::from_secs(1);
         if now >= self.alive + second {
@@ -324,6 +362,9 @@ impl<S: Screen> ApplicationHandler for Shell<S> {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let Some(view) = &self.view else { return };
+                if self.cursor.wake(Instant::now()) {
+                    view.window.set_cursor_visible(true);
+                }
                 let size = view.window.inner_size();
                 let (w, h) = (size.width.max(1) as f32, size.height.max(1) as f32);
                 self.pointer = to_design(position.x as f32, position.y as f32, w, h);
@@ -361,6 +402,21 @@ mod tests {
         let ms = Duration::from_millis;
         assert_eq!(frame_delay(ms(10), 30).as_micros(), 23_333);
         assert_eq!(frame_delay(ms(50), 30), Duration::ZERO);
+    }
+
+    #[test]
+    fn the_cursor_hides_when_still_and_returns_when_moved() {
+        let start = Instant::now();
+        let at = |seconds: f32| start + Duration::from_secs_f32(seconds);
+        let mut c = Cursor::new(start);
+        assert!(!c.rest(at(2.9)));
+        assert!(!c.wake(at(2.9)));
+        assert!(!c.rest(at(5.8)));
+        assert!(c.rest(at(6.)));
+        assert!(!c.rest(at(7.)));
+        assert!(c.wake(at(8.)));
+        assert!(!c.wake(at(8.1)));
+        assert!(c.rest(at(11.2)));
     }
 
     #[test]

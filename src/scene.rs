@@ -1,8 +1,10 @@
 //! 島の絵。動かない物は描き置き、変わった所だけを描き直す。
 use crate::{
     card::Card,
-    chara::{self, Bubbles, Light, Pose, ellipse, lit},
+    chara::{self, Bubbles, Light, Pose, arrange, ellipse, lit},
+    decor::{self, Decor, Look},
     paint::{Align, Face, Layer, Painter, Rect, color, mix, rect},
+    season::{Festival, Season},
     villager::{Action, Place, Who},
     world::{Weather, World, roads},
 };
@@ -95,6 +97,7 @@ enum Thing {
     Tree(u8),
     Bush(u8),
     Lamp,
+    Decor(Decor),
 }
 
 struct Prop {
@@ -105,15 +108,16 @@ struct Prop {
     layer: Layer<(Light, bool)>,
 }
 
-fn props() -> Vec<Prop> {
+fn props(look: Look) -> Vec<Prop> {
     let mut list = vec![];
     let mut add = |thing, x: f32, base: f32| {
         let (w, h) = match thing {
             Thing::House(_) => (230., 250.),
-            Thing::BigTree => (330., 330.),
+            Thing::BigTree => (330., 350.),
             Thing::Tree(_) => (150., 190.),
             Thing::Bush(_) => (100., 60.),
             Thing::Lamp => (50., 150.),
+            Thing::Decor(decor) => decor.size(),
         };
         list.push(Prop {
             thing,
@@ -158,11 +162,14 @@ fn props() -> Vec<Prop> {
     for (i, (x, y)) in bushes.into_iter().enumerate() {
         add(Thing::Bush(i as u8), x, y);
     }
+    for (decor, x, y) in decor::list(look) {
+        add(Thing::Decor(decor), x, y);
+    }
     list
 }
 
 impl Prop {
-    fn draw(&self, p: &mut Painter, light: Light, glow: bool) {
+    fn draw(&self, p: &mut Painter, light: Light, glow: bool, look: Look) {
         let (x, y) = (self.x, self.base);
         let c = |hex: u32| color(lit(hex, light), 1.);
         let shade = |p: &mut Painter, w: f32, h: f32| {
@@ -183,16 +190,25 @@ impl Prop {
                     color(lit(0xffffff, light), 0.12),
                 );
             }
+            if look.snow > 0 {
+                let deep = f32::from(look.snow) / 3.;
+                for (dx, dy, r) in parts {
+                    let (w, h) = (r * (0.55 + 0.25 * deep), r * (0.2 + 0.25 * deep));
+                    let at = (x + dx, y + dy - r * 0.95 + h);
+                    p.polygon(&ellipse(at.0, at.1, w, h), c(0xf8fbff));
+                }
+            }
         };
         match self.thing {
+            Thing::Decor(decor) => decor.draw(p, (x, y), light, glow),
             Thing::Bush(i) => {
                 shade(p, 42., 8.);
                 leaves(
                     p,
                     &[(-20., -14., 18.), (18., -14., 18.), (0., -20., 22.)],
-                    0x6fae5c,
+                    mix(0x6fae5c, look.grass(), 0.25),
                 );
-                let flower = [0xf7a8b8, 0xffe08a, 0xffffff][i as usize % 3];
+                let flower = look.flower(i);
                 for (dx, dy) in [(-22., -18.), (2., -28.), (20., -14.), (-4., -10.)] {
                     p.circle(x + dx, y + dy, 4.5, c(flower));
                     p.circle(x + dx, y + dy, 1.8, c(0xf0b040));
@@ -201,7 +217,28 @@ impl Prop {
             Thing::Tree(i) => {
                 shade(p, 48., 11.);
                 p.rect(rect(x - 9., y - 52., 18., 52.), 6., c(0x94694a));
-                let hex = [0x7dbb63, 0x68a862, 0x8fc46a][i as usize % 3];
+                let Some(hex) = look.leaves(i) else {
+                    // 葉の落ちた枝
+                    let at = |dx: f32, dy: f32| (x + dx, y - dy);
+                    for (from, to, width) in [
+                        (at(0., 46.), at(2., 128.), 9.),
+                        (at(0., 58.), at(-36., 104.), 7.),
+                        (at(1., 66.), at(36., 112.), 7.),
+                        (at(-18., 81.), at(-20., 122.), 4.5),
+                        (at(-27., 93.), at(-50., 98.), 4.),
+                        (at(18., 88.), at(22., 130.), 4.5),
+                        (at(26., 98.), at(50., 104.), 4.),
+                        (at(1., 100.), at(-10., 138.), 4.),
+                    ] {
+                        p.lines(&[from, to], width, c(0x94694a));
+                        if look.snow > 0 {
+                            let up = |(x, y): (f32, f32)| (x, y - width * 0.6);
+                            let thick = 1.5 + f32::from(look.snow);
+                            p.lines(&[up(from), up(to)], thick, c(0xf8fbff));
+                        }
+                    }
+                    return;
+                };
                 leaves(
                     p,
                     &[
@@ -231,7 +268,16 @@ impl Prop {
                     (0., -236., 60.),
                     (0., -140., 66.),
                 ];
-                leaves(p, &crown, 0x74b35e);
+                let hex = match look.season {
+                    Season::Spring | Season::Summer => 0x74b35e,
+                    Season::Autumn => 0xa9ae52,
+                    Season::Winter => 0x5b9a62,
+                };
+                leaves(p, &crown, hex);
+                if look.festival == Some(Festival::Christmas) {
+                    decor::christmas_tree(p, x, y, light, glow);
+                }
+                let fruit = matches!(look.season, Season::Summer | Season::Autumn);
                 for (dx, dy) in [
                     (-70., -150.),
                     (62., -170.),
@@ -239,6 +285,13 @@ impl Prop {
                     (-18., -120.),
                     (100., -118.),
                 ] {
+                    if look.season == Season::Spring {
+                        p.circle(x + dx, y + dy, 6.5, c(0xffffff));
+                        p.circle(x + dx, y + dy, 2.5, c(0xf6d258));
+                    }
+                    if !fruit {
+                        continue;
+                    }
                     p.circle(x + dx, y + dy, 8., c(0xf06a5a));
                     p.circle(
                         x + dx - 2.,
@@ -302,6 +355,9 @@ impl Prop {
                     (x + 104., y - 100.),
                 ];
                 p.polygon(&top, c(roof));
+                if look.snow > 0 {
+                    decor::cap(p, &top[1..6], y - 104., look.snow, light);
+                }
                 p.pills(
                     &[rect(x - 106., y - 108., 212., 16.)],
                     c(mix(roof, 0x3a2c28, 0.18)),
@@ -329,20 +385,23 @@ impl Prop {
                     p.bordered(pane, 7., glass, 3.5, c(0xffffff));
                     p.rect(rect(x + dx - 1.5, y - 74., 3., 26.), 0., c(0xffffff));
                 }
+                if let Some(festival) = look.festival {
+                    decor::house(p, festival, x, y, light, glow);
+                }
             }
         }
     }
 }
 
 /// 海、島、道、池、畑。
-fn ground(p: &mut Painter, light: Light) {
+fn ground(p: &mut Painter, light: Light, look: Look) {
     let c = |hex: u32| color(lit(hex, light), 1.);
     p.bands(SCREEN, lit(0x5fbcd6, light), lit(0x3f9cc4, light));
     p.polygon(&smooth(&ISLAND, 62.), color(lit(0x8fd8e4, light), 0.55));
     p.polygon(&smooth(&ISLAND, 34.), c(0xc4eef0));
     p.polygon(&smooth(&ISLAND, 24.), c(0xf3e2b8));
-    p.polygon(&smooth(&ISLAND, -10.), c(0x8ecb74));
-    p.polygon(&smooth(&ISLAND, -34.), c(0x9ad57e));
+    p.polygon(&smooth(&ISLAND, -10.), c(mix(look.grass(), 0x4a9a4a, 0.15)));
+    p.polygon(&smooth(&ISLAND, -34.), c(look.grass()));
     // 草むら
     for i in 0..90u32 {
         let (a, b) = (
@@ -356,13 +415,22 @@ fn ground(p: &mut Painter, light: Light) {
                 p.lines(
                     &[(x + dx, y), (x + dx + tip * 0.4, y - 10.)],
                     2.4,
-                    c(0x7dbd66),
+                    c(mix(look.grass(), 0x3a8a44, 0.3)),
                 );
             }
         }
     }
-    // 道
+    let snow = look.white();
+    if snow > 0. {
+        p.polygon(
+            &smooth(&ISLAND, 20.),
+            color(lit(0xf4f8ff, light), snow * 0.45),
+        );
+        p.polygon(&smooth(&ISLAND, -10.), color(lit(0xf4f8ff, light), snow));
+    }
+    // 道は、雪がかいてある
     for (width, hex) in [(46., 0xd9c492), (38., 0xead8a8)] {
+        let hex = mix(hex, 0xf4f8ff, snow * 0.45);
         for [a, b] in roads() {
             p.lines(&[a, b], width, c(hex));
             for (x, y) in [a, b] {
@@ -386,10 +454,12 @@ fn ground(p: &mut Painter, light: Light) {
     p.polygon(&ellipse(x, y + 8., rx - 12., ry - 10.), c(0x74c4e0));
     for (dx, dy, r) in [(110., -30., 20.), (134., 4., 15.), (90., 46., 18.)] {
         p.polygon(&ellipse(x + dx, y + dy, r, r * 0.5), c(0x6cb56a));
-        p.polygon(
-            &ellipse(x + dx, y + dy - 4., r * 0.35, r * 0.28),
-            c(0xf9c0d0),
-        );
+        if look.season == Season::Summer {
+            p.polygon(
+                &ellipse(x + dx, y + dy - 4., r * 0.35, r * 0.28),
+                c(0xf9c0d0),
+            );
+        }
     }
     // 畑
     p.rect(
@@ -406,7 +476,9 @@ fn ground(p: &mut Painter, light: Light) {
                 p.polygon(&ellipse(x + side * 6., y + 3., 7., 4.5), c(0x86c65a));
             }
             if row == 1 {
-                p.circle(x, y + 5., 5.5, c(0xf0604e));
+                // 冬は大根、ほかの季節はトマト
+                let winter = look.season == Season::Winter;
+                p.circle(x, y + 5., 5.5, c(if winter { 0xffffff } else { 0xf0604e }));
             }
         }
     }
@@ -463,8 +535,47 @@ enum Moving {
         y: f32,
         alpha: f32,
     },
+    /// 散る花びらと落ち葉。
+    Leaf {
+        x: f32,
+        y: f32,
+        flat: f32,
+        hex: u32,
+        light: Light,
+    },
+    /// 花火の 1 発。`t` は開き始めてからの割合。
+    Burst {
+        x: f32,
+        y: f32,
+        t: f32,
+        hex: u32,
+    },
+    Bat {
+        x: f32,
+        y: f32,
+        open: bool,
+    },
+    Carp {
+        x: f32,
+        y: f32,
+        size: f32,
+        beat: u8,
+        hex: u32,
+        light: Light,
+    },
+    /// 池にうつる月。
+    Moon(f32),
+    /// 木の飾りのまたたき。
+    Twinkle {
+        x: f32,
+        y: f32,
+        alpha: f32,
+    },
     Clock(String, bool),
 }
+
+/// 花火の広がる大きさ。
+const BURST: f32 = 92.;
 
 impl Moving {
     fn bounds(&self, props: &[Prop]) -> Rect {
@@ -482,7 +593,13 @@ impl Moving {
             Moving::Ripple { x, y, r } => around(*x, *y, r + 3., r * 0.5 + 3.),
             Moving::Butterfly { x, y, .. } => around(*x, *y, 16., 12.),
             Moving::Firefly { x, y, .. } => around(*x, *y, 16., 16.),
-            Moving::Clock(..) => rect(24., 20., 560., 64.),
+            Moving::Leaf { x, y, .. } => around(*x, *y, 9., 9.),
+            Moving::Burst { x, y, .. } => around(*x, *y, BURST + 8., BURST + 22.),
+            Moving::Bat { x, y, .. } => around(*x, *y, 26., 18.),
+            Moving::Carp { x, y, size, .. } => rect(x - 4., y - 22., size + 12., 44.),
+            Moving::Moon(x) => around(*x, POND.1 + 8., 44., 24.),
+            Moving::Twinkle { x, y, .. } => around(*x, *y, 14., 14.),
+            Moving::Clock(..) => rect(24., 20., 760., 64.),
         }
     }
 
@@ -490,7 +607,7 @@ impl Moving {
     fn flat(&self) -> bool {
         matches!(
             self,
-            Moving::Wave { .. } | Moving::Glint { .. } | Moving::Ripple { .. }
+            Moving::Wave { .. } | Moving::Glint { .. } | Moving::Ripple { .. } | Moving::Moon(_)
         )
     }
 
@@ -537,6 +654,104 @@ impl Moving {
                 p.pills(&[rect(x - 1., y - 5., 2., 10.)], color(0x4a3a38, 1.));
             }
             Moving::Firefly { x, y, alpha } => p.glow(*x, *y, 3., 9., 0xe8f58a, *alpha),
+            Moving::Leaf {
+                x,
+                y,
+                flat,
+                hex,
+                light,
+            } => {
+                p.polygon(
+                    &ellipse(*x, *y, 6., 1.5 + 3. * flat),
+                    color(lit(*hex, *light), 0.95),
+                );
+            }
+            Moving::Burst { x, y, t, hex } => {
+                let alpha = (1.6 * (1. - t)).min(1.);
+                let far = BURST * (1. - (1. - t).powi(3));
+                for (count, share, hex) in [(18, 1., *hex), (11, 0.6, mix(*hex, 0xffffff, 0.6))] {
+                    for i in 0..count {
+                        let a = i as f32 / count as f32 * std::f32::consts::TAU;
+                        let at = |r: f32| (x + a.cos() * r, y + a.sin() * r + 12. * t * t);
+                        let (from, to) = (at(far * share * 0.78), at(far * share));
+                        p.lines(&[from, to], 3.2, color(hex, alpha * 0.7));
+                        p.circle(to.0, to.1, 3.4, color(mix(hex, 0xffffff, 0.4), alpha));
+                    }
+                }
+            }
+            Moving::Bat { x, y, open } => {
+                let ink = color(0x2c2440, 1.);
+                let tip = if *open { -11. } else { 7. };
+                for s in [-1., 1.] {
+                    let wing = [
+                        (*x, y - 4.),
+                        (x + s * 13., y + tip),
+                        (x + s * 23., y + tip * 0.5),
+                        (x + s * 14., y + 4. + tip * 0.2),
+                        (*x, y + 5.),
+                    ];
+                    p.polygon(&wing, ink);
+                    p.polygon(
+                        &[
+                            (x + s * 1., y - 6.),
+                            (x + s * 4.5, y - 13.),
+                            (x + s * 6., y - 4.),
+                        ],
+                        ink,
+                    );
+                }
+                p.circle(*x, *y, 7., ink);
+                for s in [-2.6, 2.6] {
+                    p.circle(x + s, y - 1., 1.4, color(0xffe27a, 1.));
+                }
+            }
+            Moving::Carp {
+                x,
+                y,
+                size,
+                beat,
+                hex,
+                light,
+            } => {
+                let c = |hex: u32| color(lit(hex, *light), 1.);
+                let wave = |t: f32| {
+                    let turn = t * 5. - f32::from(*beat) / 12. * std::f32::consts::TAU;
+                    y + turn.sin() * 6. * t
+                };
+                let half = |t: f32| {
+                    if t < 0.8 {
+                        12. - 5. * t
+                    } else {
+                        8. + (t - 0.8) * 35.
+                    }
+                };
+                let edge = |s: f32| move |i: i32| (i as f32 / 12., s);
+                let top = (0..=12).map(edge(-1.));
+                let low = (0..=12).rev().map(edge(1.));
+                let body: Vec<_> = top
+                    .chain(low)
+                    .map(|(t, s)| (x + size * t, wave(t) + s * half(t)))
+                    .collect();
+                p.polygon(&body, c(*hex));
+                for t in [0.32, 0.48, 0.64] {
+                    p.circle(x + size * t, wave(t), 5., c(mix(*hex, 0xffffff, 0.45)));
+                }
+                p.circle(x + size * 0.13, wave(0.13) - 1., 6., c(0xffffff));
+                p.circle(x + size * 0.13, wave(0.13) - 1., 3., c(0x3a3a48));
+            }
+            Moving::Moon(x) => {
+                let y = POND.1 + 8.;
+                p.polygon(&ellipse(*x, y, 38., 19.), color(0xfff0b0, 0.25));
+                p.polygon(&ellipse(*x, y, 30., 14.), color(0xfff0b0, 0.9));
+            }
+            Moving::Twinkle { x, y, alpha } => {
+                for (w, h) in [(11., 1.6), (1.6, 11.)] {
+                    p.polygon(
+                        &ellipse(*x, *y, w * alpha, h * alpha),
+                        color(0xffffff, *alpha),
+                    );
+                }
+            }
             Moving::Clock(text, night) => {
                 let hex = if *night { 0xe8eefc } else { 0xffffff };
                 let w = p.measure(26., Face::Regular, text) + 52.;
@@ -556,7 +771,8 @@ impl Moving {
 }
 
 pub struct Scene {
-    ground: Layer<Light>,
+    ground: Layer<(Light, Look)>,
+    look: Look,
     props: Vec<Prop>,
     last: Vec<Moving>,
     light: Light,
@@ -570,7 +786,8 @@ impl Default for Scene {
     fn default() -> Self {
         Self {
             ground: Layer::default(),
-            props: props(),
+            look: Look::default(),
+            props: props(Look::default()),
             last: vec![],
             light: [0.; 3],
             card: None,
@@ -589,14 +806,110 @@ fn hash(i: u64) -> f32 {
     ((v ^ v >> 29).wrapping_mul(0xbf58_476d_1ce4_e5b9) >> 40) as f32 / (1u64 << 24) as f32
 }
 
+/// 季節と行事の、動くもの。
+fn festive(
+    list: &mut Vec<Moving>,
+    look: Look,
+    weather: Weather,
+    night: bool,
+    seconds: f64,
+    light: Light,
+) {
+    let falling: Option<(u64, [u32; 3])> = match look.season {
+        _ if weather.wet() => None,
+        _ if look.festival == Some(Festival::Blossoms) => {
+            Some((36, [0xfbc8da, 0xf9b2ca, 0xffe2ec]))
+        }
+        Season::Autumn => Some((12, [0xe8a640, 0xd8693f, 0xc98a3a])),
+        _ => None,
+    };
+    if let Some((count, colors)) = falling {
+        for i in 0..count {
+            let turn =
+                seconds * (0.05 + 0.03 * f64::from(hash(i + 700))) + f64::from(hash(i + 800));
+            let seed = i * 7919 + turn as u64 * 104_729;
+            let y = 130. + turn.fract() as f32 * 860.;
+            list.push(Moving::Leaf {
+                x: 260. + hash(seed) * 1420. + wave(seconds, 1.1, i as f64) * 24.,
+                y,
+                flat: wave(seconds, 2.3, i as f64 * 1.7).abs(),
+                hex: colors[i as usize % 3],
+                light,
+            });
+        }
+    }
+    match look.festival {
+        Some(Festival::Christmas) if night => {
+            for (i, (dx, dy)) in decor::ORNAMENTS.into_iter().enumerate() {
+                let t = ((seconds * 6.) as u64 + i as u64 * 11) % 36;
+                let alpha = 1. - (t as f32 / 4. - 1.).abs();
+                if alpha > 0. {
+                    let (x, y) = (755. + dx - 2., 872. + dy - 2.);
+                    list.push(Moving::Twinkle { x, y, alpha });
+                }
+            }
+        }
+        Some(Festival::Carps) => {
+            let beat = ((seconds * 8.) as u64 % 12) as u8;
+            for (i, (size, hex)) in [(116., 0x4a5a7a), (98., 0xe4604e), (80., 0x5a9ad8)]
+                .into_iter()
+                .enumerate()
+            {
+                let y = 506. + i as f32 * 42.;
+                let beat = (beat + i as u8 * 4) % 12;
+                list.push(Moving::Carp {
+                    x: 1470.,
+                    y,
+                    size,
+                    beat,
+                    hex,
+                    light,
+                });
+            }
+        }
+        Some(Festival::Fireworks) if night && !weather.wet() => {
+            for i in 0..3u64 {
+                let turn = seconds / 4.5 + i as f64 / 3.;
+                let t = (turn.fract() * 4.5 * 15.).floor() as f32 / 15. / 1.8;
+                if (0.01..1.).contains(&t) {
+                    let seed = i * 7919 + turn as u64 * 104_729;
+                    let colors = [0xff7a6a, 0xffd85a, 0x7ac8ff, 0xc89aff, 0x8af0a0];
+                    list.push(Moving::Burst {
+                        x: 200. + hash(seed) * 1520.,
+                        y: 125. + hash(seed + 1) * 90.,
+                        t,
+                        hex: colors[(hash(seed + 2) * 5.) as usize],
+                    });
+                }
+            }
+        }
+        Some(Festival::Moon) if night && weather == Weather::Sunny => {
+            let sway = wave((seconds * 5.).floor() / 5., 0.8, 0.) * 3.;
+            list.push(Moving::Moon(POND.0 - 40. + sway));
+        }
+        Some(Festival::Halloween) if night => {
+            for i in 0..5u64 {
+                let (t, k) = ((seconds * 15.).floor() / 15., i as f64 * 1.9);
+                let x = 260. + i as f32 * 350. + wave(t, 0.5, k) * 130.;
+                let y = 150. + hash(i + 900) * 130. + wave(t, 1.3, k * 1.7) * 34.;
+                let open = ((t * 7.) as u64 + i).is_multiple_of(2);
+                list.push(Moving::Bat { x, y, open });
+            }
+        }
+        _ => {}
+    }
+}
+
 impl Scene {
     fn moving(&self, world: &World, seconds: f64, light: Light) -> Vec<Moving> {
         let mut list = vec![];
         let (hour, rain) = (world.clock.hour, world.weather == Weather::Rain);
-        let night = dark(hour);
+        let (night, look) = (dark(hour), Look::of(world));
         for (i, prop) in self.props.iter().enumerate() {
             let on = match prop.thing {
                 Thing::Lamp => night,
+                Thing::BigTree => night && look.festival == Some(Festival::Christmas),
+                Thing::Decor(decor) => night && decor.glows(),
                 // 夜でも、寝たら明かりを消す
                 Thing::House(who) => night && world.get(who).action != Action::Sleep,
                 _ => continue,
@@ -658,7 +971,7 @@ impl Scene {
                     r: 2.5 + hash(i + 500) * 3.5,
                 });
             }
-        } else if night {
+        } else if night && look.season == Season::Summer {
             for i in 0..9u64 {
                 let (t, k) = ((seconds * 8.).floor() / 8. * 0.4, i as f64 * 2.1);
                 let x = POND.0 - 260. + hash(i + 60) * 420. + wave(t, 0.9, k * 0.9) * 40.;
@@ -668,7 +981,7 @@ impl Scene {
                     list.push(Moving::Firefly { x, y, alpha });
                 }
             }
-        } else {
+        } else if !night && look.season != Season::Winter {
             for (i, hex) in [0xffffffu32, 0xffe27a, 0xf7b2d0].into_iter().enumerate() {
                 let (t, k) = ((seconds * 12.).floor() / 12. * 0.35, i as f64 * 2.3);
                 let x = [560., 1120., 1560.][i] + wave(t, 1.1, k * 1.1) * 90.;
@@ -683,9 +996,12 @@ impl Scene {
                 });
             }
         }
+        festive(&mut list, look, world.weather, night, seconds, light);
+        let wet = world.weather.wet();
+        let dressed = |v| Pose::new(v, seconds).dress(v.gear(wet), look.festival);
         for v in &world.villagers {
             if !v.indoors() {
-                list.push(Moving::Pose(Pose::new(v, seconds), light));
+                list.push(Moving::Pose(dressed(v), light));
             } else if matches!(v.action, Action::Sleep | Action::Nap)
                 && let Place::Home(_) = v.place
             {
@@ -695,11 +1011,12 @@ impl Scene {
             }
         }
         list.push(Moving::Clock(self.label.clone(), night));
-        let bubbles = world
-            .villagers
-            .iter()
-            .filter_map(|v| Bubbles::new(v, seconds));
-        list.extend(bubbles.map(Moving::Bubble));
+        let bubbles = world.villagers.iter();
+        let mut bubbles: Vec<_> = bubbles
+            .filter_map(|v| Some(Bubbles::new(v, seconds)?.above(&dressed(v))))
+            .collect();
+        arrange(&mut bubbles);
+        list.extend(bubbles.into_iter().map(Moving::Bubble));
         list.extend(self.card.clone().map(|card| Moving::Card(Box::new(card))));
         list
     }
@@ -707,8 +1024,13 @@ impl Scene {
     /// 前のフレームの絵の上に描き、変わった範囲を返す。
     pub fn draw(&mut self, world: &World, seconds: f64, full: bool, p: &mut Painter) -> Vec<Rect> {
         let light = light(world.clock.hour, world.weather);
+        let look = Look::of(world);
+        let changed = look != self.look;
+        if changed {
+            (self.look, self.props) = (look, props(look));
+        }
         let now = self.moving(world, seconds, light);
-        let areas = if full || light != self.light {
+        let areas = if full || changed || light != self.light {
             vec![SCREEN]
         } else {
             // 前と違うものの、前の場所と今の場所
@@ -725,7 +1047,10 @@ impl Scene {
     }
 
     fn paint(&mut self, now: &[Moving], light: Light, p: &mut Painter) {
-        p.layer(&mut self.ground, light, SCREEN, true, |p| ground(p, light));
+        let look = self.look;
+        p.layer(&mut self.ground, (light, look), SCREEN, true, |p| {
+            ground(p, light, look)
+        });
         let show = |m: &Moving, p: &mut Painter, props: &[Prop]| {
             if p.visible(m.bounds(props)) {
                 m.draw(p);
@@ -761,7 +1086,7 @@ impl Scene {
                     let mut layer = std::mem::take(&mut self.props[i].layer);
                     let prop = &self.props[i];
                     p.layer(&mut layer, (light, on), prop.area, false, |p| {
-                        prop.draw(p, light, on)
+                        prop.draw(p, light, on, look)
                     });
                     self.props[i].layer = layer;
                 }
@@ -829,7 +1154,8 @@ mod tests {
     }
 
     fn world(hour: f32, weather: Weather) -> World {
-        let clock = Clock { day: 3, hour };
+        // 4 月 21 日。春の、行事のない日
+        let clock = Clock { day: 110, hour };
         let mut w = World::new(clock, 11);
         w.fixed = Some(weather);
         w.step(0.1, clock);
@@ -881,6 +1207,61 @@ mod tests {
     #[test]
     fn partial_draw_matches_full_draw_evening_and_night() {
         check(&[17.5, 20.5]);
+    }
+
+    /// 行事ごとの日 (1970 年) と、季節の日。
+    const DAYS: [i32; 14] = [
+        2, 30, 40, 55, 88, 120, 184, 218, 262, 295, 350, 160, 320, 20,
+    ];
+
+    fn check_days(hour: f32) {
+        for day in DAYS {
+            let clock = Clock { day, hour };
+            let mut w = World::new(clock, 11);
+            w.fixed = Some(if day % 4 == 0 {
+                Weather::Snow
+            } else {
+                Weather::Sunny
+            });
+            let (mut s, mut partial) = (Scene::default(), Canvas::new());
+            let mut seconds = 0.;
+            for i in 0..14 {
+                seconds = f64::from(i) * 0.41;
+                if i == 6 {
+                    w.snow = 0.9;
+                }
+                w.step(0.1, clock);
+                partial.draw(&mut s, &w, seconds, i == 0);
+            }
+            let mut whole = Canvas::new();
+            whole.draw(&mut Scene::default(), &w, seconds, true);
+            assert!(partial.0.data() == whole.0.data(), "day {day} {hour}");
+        }
+    }
+
+    #[test]
+    fn partial_draw_matches_on_festival_days() {
+        check_days(12.);
+    }
+
+    #[test]
+    fn partial_draw_matches_on_festival_nights() {
+        check_days(20.5);
+    }
+
+    #[test]
+    fn every_festival_and_season_looks_different() {
+        let mut seen: Vec<Vec<u8>> = vec![];
+        for day in DAYS {
+            let clock = Clock { day, hour: 12. };
+            let mut w = World::new(clock, 11);
+            w.weather = Weather::Cloudy;
+            w.villagers.iter_mut().for_each(|v| v.pos = (-300., 500.));
+            let mut c = Canvas::new();
+            c.draw(&mut Scene::default(), &w, 0., true);
+            assert!(!seen.iter().any(|s| s == c.0.data()), "day {day}");
+            seen.push(c.0.data().to_vec());
+        }
     }
 
     #[test]

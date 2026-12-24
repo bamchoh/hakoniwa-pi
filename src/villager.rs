@@ -75,6 +75,16 @@ pub struct Bubble {
     pub left: f32,
 }
 
+/// 雨や雪をよける物。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Gear {
+    #[default]
+    None,
+    Umbrella,
+    /// 両手を使うときに着る。
+    Raincoat,
+}
+
 #[derive(Clone, Debug)]
 pub struct Villager {
     pub who: Who,
@@ -94,9 +104,46 @@ pub struct Villager {
 }
 
 impl Villager {
+    /// 雨や雪のときに使う物。
+    pub fn gear(&self, wet: bool) -> Gear {
+        match self.action {
+            _ if !wet || self.indoors() => Gear::None,
+            Action::Fish | Action::Farm => Gear::Raincoat,
+            _ => Gear::Umbrella,
+        }
+    }
+
     /// 家の中にいて、外から見えない。
     pub fn indoors(&self) -> bool {
         matches!(self.place, Place::Home(_))
             && matches!(self.action, Action::Sleep | Action::Nap | Action::Eat)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nobody_stands_in_the_rain_empty_handed() {
+        use crate::world::{Clock, World};
+        let mut v = World::new(Clock { day: 1, hour: 12. }, 1)
+            .get(Who::Sora)
+            .clone();
+        for action in [
+            Action::Idle,
+            Action::Walk,
+            Action::Chat(Who::Nami),
+            Action::Eat,
+        ] {
+            v.action = action;
+            assert_eq!(v.gear(true), Gear::Umbrella, "{action:?}");
+            assert_eq!(v.gear(false), Gear::None);
+        }
+        for action in [Action::Fish, Action::Farm] {
+            v.action = action;
+            assert_eq!(v.gear(true), Gear::Raincoat, "{action:?}");
+            assert_eq!(v.gear(false), Gear::None);
+        }
     }
 }

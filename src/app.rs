@@ -5,7 +5,10 @@ use std::{
     time::Instant,
 };
 
-use jiff::{Zoned, civil::Weekday};
+use jiff::{
+    Zoned,
+    civil::{Date, Weekday},
+};
 
 use crate::{
     card::{self, Card},
@@ -13,6 +16,7 @@ use crate::{
     memory::{DiaryPage, Memory},
     paint::{Painter, Rect},
     scene::Scene,
+    season::{date, festival},
     shell::{Input, Screen},
     sky::Sky,
     talk::{Director, Topic, accept, fallback, prompt},
@@ -30,6 +34,8 @@ const CARD: f64 = 30.;
 pub struct Options {
     /// 始まりの時刻。なければ本当の時刻。
     pub hour: Option<f32>,
+    /// 始まりの日付。なければ今日。
+    pub date: Option<Date>,
     pub weather: Option<Weather>,
     pub seed: Option<u64>,
     /// 記憶を残すフォルダ。
@@ -62,6 +68,7 @@ pub struct App {
     saved: f64,
     seed: u64,
     hour: Option<f32>,
+    date: Option<Date>,
     started: Instant,
 }
 
@@ -76,6 +83,7 @@ impl App {
         if let Some(weather) = options.weather {
             world.fixed = Some(weather);
             world.weather = weather;
+            world.snow = if weather == Weather::Snow { 1. } else { 0. };
         }
         let mut app = Self {
             world,
@@ -98,6 +106,7 @@ impl App {
             saved: 0.,
             seed,
             hour: options.hour,
+            date: options.date,
             started: Instant::now(),
         };
         if let Some(dir) = app.data.clone()
@@ -111,10 +120,12 @@ impl App {
     }
 
     /// 本当の時刻。`--time` があれば、そこから進めた時刻。
-    pub fn clock(hour: Option<f32>, elapsed: f64) -> Clock {
+    pub fn clock(date: Option<Date>, hour: Option<f32>, elapsed: f64) -> Clock {
         let now = Zoned::now();
         let epoch = jiff::civil::date(1970, 1, 1);
-        let day = epoch.until(now.date()).map_or(0, |span| span.get_days());
+        let day = epoch
+            .until(date.unwrap_or(now.date()))
+            .map_or(0, |span| span.get_days());
         let time = now.time();
         let real = f32::from(time.hour())
             + f32::from(time.minute()) / 60.
@@ -132,9 +143,12 @@ impl App {
     }
 
     fn label(&self, clock: Clock) -> String {
-        let mut text = label(&Zoned::now(), clock.hour, self.world.weather);
+        let mut text = label(date(clock.day), clock.hour, self.world.weather);
         if let Some(celsius) = self.celsius {
             text += &format!(" {}度", celsius.round() as i32);
+        }
+        if let Some(festival) = festival(clock.day) {
+            text += &format!(" {}", festival.name());
         }
         text
     }
@@ -281,7 +295,7 @@ impl App {
     }
 }
 
-fn label(date: &Zoned, hour: f32, weather: Weather) -> String {
+fn label(date: Date, hour: f32, weather: Weather) -> String {
     let weekday = match date.weekday() {
         Weekday::Monday => "月",
         Weekday::Tuesday => "火",
@@ -322,7 +336,7 @@ impl Screen for App {
 
     fn draw(&mut self, now: Instant, full: bool, p: &mut Painter) -> Vec<Rect> {
         let seconds = (now - self.started).as_secs_f64();
-        let clock = Self::clock(self.hour, seconds);
+        let clock = Self::clock(self.date, self.hour, seconds);
         self.tick(seconds, clock);
         self.scene.label = self.label(clock);
         self.scene.draw(&self.world, seconds, full, p)
@@ -334,7 +348,7 @@ impl Screen for App {
         let from = self.now.max(end - 2.);
         for i in 1..=10 {
             let seconds = from + (end - from) * f64::from(i) / 10.;
-            self.tick(seconds, Self::clock(self.hour, seconds));
+            self.tick(seconds, Self::clock(self.date, self.hour, seconds));
         }
     }
 
@@ -352,7 +366,7 @@ mod tests {
     };
 
     fn at(hour: f32) -> Clock {
-        Clock { day: 40, hour }
+        Clock { day: 50, hour }
     }
 
     fn app(hour: f32) -> App {
@@ -391,7 +405,7 @@ mod tests {
     #[test]
     fn card_shows_the_latest_diary() {
         let mut a = app(12.);
-        for (day, text) in [(38, "おととい。"), (39, "きのうの日記。")] {
+        for (day, text) in [(48, "おととい。"), (49, "きのうの日記。")] {
             let page = DiaryPage {
                 day,
                 text: text.into(),
@@ -438,7 +452,7 @@ mod tests {
         a.speak(&Topic::Mutter(Who::Sora), "まだ起きてるよ。".into(), 0.);
         assert!(a.world.get(Who::Sora).bubble.is_none());
         // 日記は寝ていても書ける
-        a.speak(&Topic::Diary(Who::Sora, 40), "畑で遊んだよ。".into(), 0.);
+        a.speak(&Topic::Diary(Who::Sora, 50), "畑で遊んだよ。".into(), 0.);
         assert_eq!(a.memory.diary(Who::Sora).len(), 1);
     }
 
@@ -459,7 +473,7 @@ mod tests {
         // 始まったときは USB メモリがまだ見えず、後から現れる
         let mut a = App::new(options, at(12.));
         a.memory.record(&Event {
-            day: 40,
+            day: 50,
             hour: 12.,
             who: Who::Mochi,
             kind: EventKind::Farmed,
@@ -469,7 +483,7 @@ mod tests {
         a.tick(601., at(12.));
         let saved = Memory::load(&dir);
         assert_eq!(saved.diary(Who::Mochi).len(), 10);
-        assert_eq!(saved.today(Who::Mochi, 40).len(), 1);
+        assert_eq!(saved.today(Who::Mochi, 50).len(), 1);
         assert_eq!(a.memory.diary(Who::Mochi).len(), 10);
     }
 
@@ -516,11 +530,11 @@ mod tests {
     fn a_diary_answered_after_midnight_belongs_to_the_day_before() {
         let mut a = app(23.);
         a.speak(
-            &Topic::Diary(Who::Nami, 39),
+            &Topic::Diary(Who::Nami, 49),
             "畑の世話をしました。".into(),
             0.,
         );
-        assert_eq!(a.memory.diary(Who::Nami)[0].day, 39);
+        assert_eq!(a.memory.diary(Who::Nami)[0].day, 49);
     }
 
     #[test]
@@ -550,7 +564,9 @@ mod tests {
         tell.send(now).unwrap();
         a.tick(0.1, at(12.));
         assert_eq!(a.world.weather, Weather::Snow);
-        assert!(a.label(at(12.)).ends_with("雪 0度"), "{}", a.label(at(12.)));
+        // 通算 40 日目は 2 月 10 日
+        let clock = Clock { day: 40, hour: 12. };
+        assert_eq!(a.label(clock), "2月10日(火) 12:00 雪 0度 バレンタイン");
     }
 
     #[test]
@@ -567,12 +583,12 @@ mod tests {
         );
         std::fs::create_dir_all(&dir).unwrap();
         let event = |kind| Event {
-            day: 40,
+            day: 50,
             hour: 12.,
             who: Who::Nami,
             kind,
         };
-        let saved = || Memory::load(&dir).today(Who::Nami, 40).len();
+        let saved = || Memory::load(&dir).today(Who::Nami, 50).len();
         a.memory.record(&event(EventKind::Fished(true)));
         a.tick(1., at(12.));
         a.tick(599., at(12.));

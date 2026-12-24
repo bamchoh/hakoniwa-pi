@@ -1,7 +1,8 @@
 //! 言語モデルへの頼み方、返事の検査、用意した文、話す間合い。
 use crate::{
     memory::Memory,
-    villager::{Action, Place, Who},
+    season::{festival, season},
+    villager::{Action, Gear, Place, Who},
     world::{Event, EventKind, Rng, Weather, World},
 };
 
@@ -163,7 +164,21 @@ fn scene(who: Who, world: &World) -> String {
         Weather::Rain => "雨の",
         Weather::Snow => "雪の降る",
     };
-    format!("{sky}{}。{doing}。", time_word(world.clock.hour))
+    let gear = match v.gear(world.weather.wet()) {
+        Gear::None => "",
+        Gear::Umbrella => "かさをさして、",
+        Gear::Raincoat => "カッパを着て、",
+    };
+    let (day, hour) = (world.clock.day, world.clock.hour);
+    let season = season(day).name();
+    let mut text = format!("{season}の{sky}{}。{gear}{doing}。", time_word(hour));
+    // 行事の話ばかりにならないように、1 分おきに伝える
+    if let Some(festival) = festival(day)
+        && ((hour * 60.) as u32).is_multiple_of(2)
+    {
+        text += &format!("島は{}。", festival.sight());
+    }
+    text
 }
 
 /// 日記の材料と、用意した文、書かれているべき語。
@@ -209,6 +224,10 @@ fn story(who: Who, kind: EventKind) -> (String, String, Vec<&'static str>) {
             "日なたぼっこでぽかぽかした",
             &["日なた", "ぽかぽか"],
         ),
+        EventKind::Enjoyed(f) => {
+            let (fact, plain, words) = f.story();
+            (fact.into(), plain, words)
+        }
         EventKind::RainStarted => ("雨が降った。".into(), "とちゅうで雨が降ってきた", &["雨"]),
         EventKind::SnowStarted => ("雪が降った。".into(), "とちゅうで雪が降ってきた", &["雪"]),
         EventKind::Walked => (
@@ -243,6 +262,7 @@ fn ending(who: Who, plain: &str) -> String {
 fn highlights<'a>(events: &[&'a Event]) -> Vec<&'a Event> {
     let rank = |kind: EventKind| match kind {
         EventKind::Fished(true) => 0,
+        EventKind::Enjoyed(_) => 0,
         EventKind::Chatted(_) => 1,
         EventKind::Overslept => 2,
         EventKind::Fished(false) | EventKind::Farmed => 3,
@@ -419,6 +439,12 @@ pub fn fallback(topic: &Topic, world: &World, memory: &Memory, seed: u64) -> Str
     let who = topic.who();
     let mut rng = Rng::new(seed ^ 0x5eed);
     rng.next();
+    if let Topic::Mutter(_) = topic
+        && let Some(festival) = festival(world.clock.day)
+        && rng.next() < 0.5
+    {
+        return festival.lines(who)[(rng.next() * 2.) as usize].into();
+    }
     let mut pick = |list: &[&str]| list[(rng.next() * list.len() as f32) as usize].to_string();
     match topic {
         Topic::Diary(_, day) => {
@@ -726,9 +752,11 @@ impl Director {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::season::Festival;
     use crate::world::Clock;
 
-    const KINDS: [EventKind; 14] = [
+    const KINDS: [EventKind; 15] = [
+        EventKind::Enjoyed(Festival::Christmas),
         EventKind::Woke,
         EventKind::Overslept,
         EventKind::Fished(true),
@@ -902,6 +930,53 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn festival_lines_and_stories_always_pass_accept() {
+        for f in Festival::ALL {
+            for who in Who::ALL {
+                for line in f.lines(who) {
+                    let topic = Topic::Mutter(who);
+                    assert_eq!(
+                        accept(&topic, line, &[]).as_deref(),
+                        Some(line),
+                        "{f:?} {who:?}"
+                    );
+                }
+                let told = event(who, EventKind::Enjoyed(f));
+                let raw = format!(
+                    "{}{}",
+                    story(who, told.kind).1,
+                    story(who, EventKind::Ate).1
+                );
+                let page = accept(&Topic::Diary(who, 7), &raw, &[&told]);
+                assert_eq!(page, Some(raw), "{f:?} {who:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_scene_tells_the_festival_and_the_umbrella() {
+        // 1970 年 1 月 8 日は何もない日、2 日はお正月
+        let mut w = world(12.);
+        w.fixed = Some(Weather::Rain);
+        w.step(0.1, w.clock);
+        let text = scene(Who::Sora, &w);
+        assert!(text.contains("冬") && text.contains("かさ"), "{text}");
+        assert!(!text.contains("正月"), "{text}");
+        w.step(0.1, Clock { day: 1, hour: 12. });
+        let text = scene(Who::Sora, &w);
+        assert!(text.contains("お正月"), "{text}");
+        let lines: Vec<_> = (0..40)
+            .map(|seed| fallback(&Topic::Mutter(Who::Sora), &w, &Memory::default(), seed))
+            .collect();
+        let festive = Festival::NewYear.lines(Who::Sora);
+        let count = lines
+            .iter()
+            .filter(|l| festive.contains(&l.as_str()))
+            .count();
+        assert!((8..32).contains(&count), "{count}");
     }
 
     #[test]

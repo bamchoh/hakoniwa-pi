@@ -1,4 +1,4 @@
-//! hakoniwa [--time 14.5] [--weather sunny|cloudy|rain|snow] [--seed N] [--data DIR] [--llm DIR] [--claude KEYFILE] [--place FILE] [--snapshot FILE]
+//! hakoniwa [--time 14.5] [--date 2026-12-25] [--weather sunny|cloudy|rain|snow] [--seed N] [--data DIR] [--llm DIR] [--claude KEYFILE] [--place FILE] [--snapshot FILE]
 use std::path::PathBuf;
 
 use hakoniwa::{
@@ -20,6 +20,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<(Options, Option<Path
                 let hour = value.parse().ok().filter(|h| (0. ..24.).contains(h));
                 options.hour = Some(hour.ok_or_else(bad)?);
             }
+            "--date" => options.date = Some(value.parse().map_err(|_| bad())?),
             "--weather" => {
                 options.weather = Some(match value.as_str() {
                     "sunny" => Weather::Sunny,
@@ -47,7 +48,7 @@ fn main() {
         eprintln!("{error}");
         std::process::exit(2);
     });
-    let clock = App::clock(options.hour, 0.);
+    let clock = App::clock(options.date, options.hour, 0.);
     let mut app = App::new(options, clock);
     let Some(path) = snapshot else {
         shell::run(app, FPS);
@@ -69,15 +70,18 @@ mod tests {
     #[test]
     fn options_are_checked() {
         let run = |line: &str| parse(line.split_whitespace().map(String::from));
-        let (options, snapshot) = run("--time 14.5 --weather rain --snapshot a.png").unwrap();
+        let (options, snapshot) =
+            run("--time 14.5 --date 2026-10-31 --weather rain --snapshot a.png").unwrap();
         assert_eq!(
             (options.hour, options.weather),
             (Some(14.5), Some(Weather::Rain))
         );
+        assert_eq!(options.date, Some(jiff::civil::date(2026, 10, 31)));
         assert_eq!(snapshot, Some("a.png".into()));
         for bad in [
             "--time 24",
             "--time NaN",
+            "--date 2026-13-01",
             "--weather hail",
             "--seed",
             "--color 1",

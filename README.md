@@ -61,6 +61,7 @@ sudo mkfs.ext4 -L HAKONIWA -E root_owner=$(id -u hakoniwa):$(id -g hakoniwa) /de
 | `--place FILE` | 「緯度 経度」を書いたファイル。15 分ごとに、その場所の本当の天気と気温に合わせる。なければ島だけの天気 |
 | `--data DIR` | 記憶 (`memory.json`) を残すフォルダ。先に作っておく。なければ、終わると忘れる |
 | `--time 14.5` | 始まりの時刻 |
+| `--date 2026-10-31` | 始まりの日付。季節と行事の見た目を確かめるときに使う |
 | `--weather sunny\|cloudy\|rain\|snow` | 天気を固定する |
 | `--seed N` | 島の過ごし方を固定する |
 | `--snapshot FILE` | 1 枚描いて終わる |
