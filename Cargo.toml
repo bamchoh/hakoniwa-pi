@@ -12,6 +12,7 @@ anthropic = { version = "0.5", default-features = false, features = ["rustls"] }
 env_logger = "0.11"
 log = "0.4"
 jiff = "0.2"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 signal-hook = { version = "0.3", default-features = false }

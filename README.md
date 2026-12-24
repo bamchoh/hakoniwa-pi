@@ -45,6 +45,8 @@ ssh pi@raspberrypi 'umask 077; cat > /dev/shm/claude.key' < ~/.config/hakoniwa/c
 sudo CLAUDE_KEY=/dev/shm/claude.key ./install-kiosk.sh; rm /dev/shm/claude.key                       # Pi で
 ```
 
+場所も同じように `sudo PLACE=FILE ./install-kiosk.sh` で渡す。
+
 思い出は `/var/lib/hakoniwa/data` に残る。保護があるときは、`HAKONIWA` という名前の ext4 の USB メモリを挿すと、自動でそこに残る。USB メモリの準備 (中身はすべて消える):
 
 ```sh
@@ -56,9 +58,10 @@ sudo mkfs.ext4 -L HAKONIWA -E root_owner=$(id -u hakoniwa):$(id -g hakoniwa) /de
 |---|---|
 | `--llm DIR` | `llama-server` と `.gguf` のあるフォルダ。なければ、用意した文で話す |
 | `--claude FILE` | Claude API のキーを書いたファイル。なければネットにはつながない |
+| `--place FILE` | 「緯度 経度」を書いたファイル。15 分ごとに、その場所の本当の天気と気温に合わせる。なければ島だけの天気 |
 | `--data DIR` | 記憶 (`memory.json`) を残すフォルダ。先に作っておく。なければ、終わると忘れる |
 | `--time 14.5` | 始まりの時刻 |
-| `--weather sunny\|cloudy\|rain` | 天気を固定する |
+| `--weather sunny\|cloudy\|rain\|snow` | 天気を固定する |
 | `--seed N` | 島の過ごし方を固定する |
 | `--snapshot FILE` | 1 枚描いて終わる |
 
@@ -74,6 +77,7 @@ sudo mkfs.ext4 -L HAKONIWA -E root_owner=$(id -u hakoniwa):$(id -g hakoniwa) /de
 
 - 言語モデル: [sarashina2.2-1b-instruct-v0.1](https://huggingface.co/sbintuitions/sarashina2.2-1b-instruct-v0.1) (MIT)。圧縮版は [mradermacher](https://huggingface.co/mradermacher/sarashina2.2-1b-instruct-v0.1-GGUF) のもの
 - 実行: [llama.cpp](https://github.com/ggml-org/llama.cpp) b13691 (MIT)
+- 天気: [Open-Meteo](https://open-meteo.com/) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)、非商用は無料)。場所は約 10km の細かさに丸めて送る
 - 描画: [raden](https://github.com/shiguredo/raden)。文字: BIZ UDPゴシック (OFL)
 
 どちらも `scripts/fetch-model.sh` が取得し、このリポジトリには含めない。

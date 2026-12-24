@@ -14,6 +14,7 @@ use crate::{
     paint::{Painter, Rect},
     scene::Scene,
     shell::{Input, Screen},
+    sky::Sky,
     talk::{Director, Topic, accept, fallback, prompt},
     villager::{Action, Who},
     voice::Voice,
@@ -37,6 +38,8 @@ pub struct Options {
     pub llm: Option<PathBuf>,
     /// Claude API のキーを書いたファイル。
     pub claude: Option<PathBuf>,
+    /// 緯度と経度を書いたファイル。
+    pub place: Option<PathBuf>,
 }
 
 pub struct App {
@@ -45,6 +48,8 @@ pub struct App {
     pub scene: Scene,
     director: Director,
     voice: Voice,
+    sky: Option<Sky>,
+    celsius: Option<f32>,
     /// 言語モデルに頼んでいること。
     pending: Option<Topic>,
     data: Option<PathBuf>,
@@ -78,6 +83,12 @@ impl App {
             scene: Scene::default(),
             director: Director::new(seed),
             voice: Voice::start(options.claude.as_deref(), options.llm.as_deref()),
+            sky: options.place.as_deref().and_then(|file| {
+                Sky::start(file)
+                    .map_err(|error| log::warn!("no real weather: {error}"))
+                    .ok()
+            }),
+            celsius: None,
             pending: None,
             data: options.data,
             on_disk: None,
@@ -95,7 +106,7 @@ impl App {
             log::warn!("cannot read {}: {error}", dir.display());
         }
         app.remember_friends();
-        app.scene.label = label(&Zoned::now(), clock.hour, app.world.weather);
+        app.scene.label = app.label(clock);
         app
     }
 
@@ -120,6 +131,14 @@ impl App {
         }
     }
 
+    fn label(&self, clock: Clock) -> String {
+        let mut text = label(&Zoned::now(), clock.hour, self.world.weather);
+        if let Some(celsius) = self.celsius {
+            text += &format!(" {}度", celsius.round() as i32);
+        }
+        text
+    }
+
     fn remember_friends(&mut self) {
         for a in Who::ALL {
             for b in Who::ALL {
@@ -134,6 +153,9 @@ impl App {
 
     /// `now` 秒まで進める。
     pub fn tick(&mut self, now: f64, clock: Clock) {
+        let real = self.sky.as_mut().and_then(|sky| sky.now(now));
+        self.world.real = real.map(|r| r.weather);
+        self.celsius = real.map(|r| r.celsius);
         let events = self.world.step((now - self.now) as f32, clock);
         self.now = now;
         if !events.is_empty() {
@@ -273,6 +295,7 @@ fn label(date: &Zoned, hour: f32, weather: Weather) -> String {
         Weather::Sunny => "晴れ",
         Weather::Cloudy => "くもり",
         Weather::Rain => "雨",
+        Weather::Snow => "雪",
     };
     let minutes = (hour * 60. + 0.01) as u32;
     let (h, m) = (minutes / 60, minutes % 60);
@@ -301,7 +324,7 @@ impl Screen for App {
         let seconds = (now - self.started).as_secs_f64();
         let clock = Self::clock(self.hour, seconds);
         self.tick(seconds, clock);
-        self.scene.label = label(&Zoned::now(), clock.hour, self.world.weather);
+        self.scene.label = self.label(clock);
         self.scene.draw(&self.world, seconds, full, p)
     }
 
@@ -509,6 +532,25 @@ mod tests {
         }
         let left = a.world.villagers[0].left;
         assert!((left - 80.).abs() < 0.5, "{left}");
+    }
+
+    #[test]
+    fn shows_the_real_weather() {
+        let (tell, news) = std::sync::mpsc::channel();
+        let options = Options {
+            hour: Some(12.),
+            ..Options::default()
+        };
+        let mut a = App::new(options, at(12.));
+        a.sky = Some(Sky::with(news));
+        let now = crate::sky::Now {
+            weather: Weather::Snow,
+            celsius: -0.4,
+        };
+        tell.send(now).unwrap();
+        a.tick(0.1, at(12.));
+        assert_eq!(a.world.weather, Weather::Snow);
+        assert!(a.label(at(12.)).ends_with("雪 0度"), "{}", a.label(at(12.)));
     }
 
     #[test]

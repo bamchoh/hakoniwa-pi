@@ -10,7 +10,7 @@ while (($#)) && [[ $1 != -- ]]; do envs+=(-E "$1"); shift; done
 dir=$(cd "$(dirname "$0")" && pwd)
 app=${APP:-hakoniwa}
 unit=hakoniwa-run
-for busy in "$unit" raden-kiosk gpui-kiosk; do
+for busy in "$unit" hakoniwa-kiosk raden-kiosk gpui-kiosk; do
   if systemctl is-active -q "$busy"; then echo "$busy is using the screen" >&2; exit 2; fi
 done
 

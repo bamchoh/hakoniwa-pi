@@ -53,6 +53,7 @@ pub fn light(hour: f32, weather: Weather) -> Light {
         Weather::Sunny => [1.; 3],
         Weather::Cloudy => [0.88, 0.90, 0.93],
         Weather::Rain => [0.72, 0.78, 0.86],
+        Weather::Snow => [0.86, 0.91, 0.98],
     };
     std::array::from_fn(|k| (a[k] + (b[k] - a[k]) * t) * sky[k])
 }
@@ -445,6 +446,11 @@ enum Moving {
         y: f32,
         r: f32,
     },
+    Flake {
+        x: f32,
+        y: f32,
+        r: f32,
+    },
     Butterfly {
         x: f32,
         y: f32,
@@ -472,10 +478,11 @@ impl Moving {
             Moving::Glint { x, y, .. } => around(*x, *y, 18., 4.),
             Moving::Snore { x, y, .. } => rect(x - 12., y - 40., 50., 54.),
             Moving::Drop { x, y } => rect(x - 7., y - 2., 10., 28.),
+            Moving::Flake { x, y, r } => around(*x, *y, r + 2., r + 2.),
             Moving::Ripple { x, y, r } => around(*x, *y, r + 3., r * 0.5 + 3.),
             Moving::Butterfly { x, y, .. } => around(*x, *y, 16., 12.),
             Moving::Firefly { x, y, .. } => around(*x, *y, 16., 16.),
-            Moving::Clock(..) => rect(24., 20., 460., 64.),
+            Moving::Clock(..) => rect(24., 20., 560., 64.),
         }
     }
 
@@ -507,6 +514,7 @@ impl Moving {
             Moving::Drop { x, y } => {
                 p.lines(&[(x + 1., *y), (x - 4., y + 24.)], 2., color(0xdcecf8, 0.5))
             }
+            Moving::Flake { x, y, r } => p.polygon(&ellipse(*x, *y, *r, *r), color(0xffffff, 0.9)),
             Moving::Ripple { x, y, r } => {
                 let mut ring = ellipse(*x, *y, *r, r * 0.45);
                 ring.push(ring[0]);
@@ -636,6 +644,19 @@ impl Scene {
                 let x = POND.0 - 110. + hash(seed) * 190.;
                 let y = POND.1 - 40. + hash(seed + 1) * 90.;
                 list.push(Moving::Ripple { x, y, r });
+            }
+        } else if world.weather == Weather::Snow {
+            for i in 0..110u64 {
+                let turn =
+                    seconds * (0.09 + 0.05 * f64::from(hash(i + 300))) + f64::from(hash(i + 100));
+                let seed = i * 7919 + turn as u64 * 104_729;
+                let y = -20. + turn.fract() as f32 * 1120.;
+                let sway = wave(seconds, 0.8, i as f64) * 14.;
+                list.push(Moving::Flake {
+                    x: hash(seed) * 1900. + sway,
+                    y,
+                    r: 2.5 + hash(i + 500) * 3.5,
+                });
             }
         } else if night {
             for i in 0..9u64 {
@@ -818,7 +839,12 @@ mod tests {
     /// 変わった所だけを描き続けた絵が、全体を描いた絵と同じになる。
     fn check(hours: &[f32]) {
         for &hour in hours {
-            for weather in [Weather::Sunny, Weather::Cloudy, Weather::Rain] {
+            for weather in [
+                Weather::Sunny,
+                Weather::Cloudy,
+                Weather::Rain,
+                Weather::Snow,
+            ] {
                 let (mut w, mut s) = (world(hour, weather), Scene::default());
                 let mut partial = Canvas::new();
                 partial.draw(&mut s, &w, 0., true);

@@ -161,6 +161,7 @@ fn scene(who: Who, world: &World) -> String {
         Weather::Sunny => "晴れた",
         Weather::Cloudy => "くもりの",
         Weather::Rain => "雨の",
+        Weather::Snow => "雪の降る",
     };
     format!("{sky}{}。{doing}。", time_word(world.clock.hour))
 }
@@ -209,6 +210,7 @@ fn story(who: Who, kind: EventKind) -> (String, String, Vec<&'static str>) {
             &["日なた", "ぽかぽか"],
         ),
         EventKind::RainStarted => ("雨が降った。".into(), "とちゅうで雨が降ってきた", &["雨"]),
+        EventKind::SnowStarted => ("雪が降った。".into(), "とちゅうで雪が降ってきた", &["雪"]),
         EventKind::Walked => (
             "島を散歩した。".into(),
             "島をのんびり歩いた",
@@ -244,7 +246,7 @@ fn highlights<'a>(events: &[&'a Event]) -> Vec<&'a Event> {
         EventKind::Chatted(_) => 1,
         EventKind::Overslept => 2,
         EventKind::Fished(false) | EventKind::Farmed => 3,
-        EventKind::RainStarted => 4,
+        EventKind::RainStarted | EventKind::SnowStarted => 4,
         EventKind::Napped | EventKind::Sunbathed => 5,
         EventKind::Walked | EventKind::Ate => 6,
         EventKind::Woke => 7,
@@ -564,6 +566,11 @@ pub fn fallback(topic: &Topic, world: &World, memory: &Memory, seed: u64) -> Str
                     "もうすぐ、しゅうかくですね。",
                 ],
                 (who, _) => match (who, world.weather) {
+                    (Who::Mochi, Weather::Snow) => [
+                        "雪は、わたあめみたいだも。",
+                        "あったかいスープがいいんだも。",
+                        "ふわふわ、しずかだも。",
+                    ],
                     (Who::Mochi, Weather::Rain) => [
                         "雨の音は、ねむくなるんだも。",
                         "おうちでおやつにしたいんだも。",
@@ -573,6 +580,11 @@ pub fn fallback(topic: &Topic, world: &World, memory: &Memory, seed: u64) -> Str
                         "おひるねびよりだも。",
                         "おなかがなってきたんだも。",
                         "ゆっくり、ゆっくりだも。",
+                    ],
+                    (Who::Sora, Weather::Snow) => [
+                        "わあ、雪だよ。",
+                        "足あとをつけに行こうよ。",
+                        "雪だるま、作りたいね。",
                     ],
                     (Who::Sora, Weather::Rain) => [
                         "水たまり、とびこえるよ。",
@@ -584,6 +596,11 @@ pub fn fallback(topic: &Topic, world: &World, memory: &Memory, seed: u64) -> Str
                         "風がきもちいいね。",
                         "あっちに花がさいてるよ。",
                     ],
+                    (Who::Tsumugi, Weather::Snow) => [
+                        "さむいのは、にがてにゃ。",
+                        "雪の日は、まるくなるにゃ。",
+                        "鼻のさきが、つめたいにゃ。",
+                    ],
                     (Who::Tsumugi, Weather::Rain) => [
                         "ぬれるのは、ごめんにゃ。",
                         "雨の日は、まるくなるにゃ。",
@@ -593,6 +610,11 @@ pub fn fallback(topic: &Topic, world: &World, memory: &Memory, seed: u64) -> Str
                         "日なたをさがしているにゃ。",
                         "きょうは、きままにすごすにゃ。",
                         "だれか、なでてもいいにゃ。",
+                    ],
+                    (Who::Nami, Weather::Snow) => [
+                        "雪は、なつかしい感じがします。",
+                        "畑が、白くなっていきます。",
+                        "足もとに、気をつけます。",
                     ],
                     (Who::Nami, Weather::Rain) => [
                         "雨は、すきです。",
@@ -706,7 +728,7 @@ mod tests {
     use super::*;
     use crate::world::Clock;
 
-    const KINDS: [EventKind; 13] = [
+    const KINDS: [EventKind; 14] = [
         EventKind::Woke,
         EventKind::Overslept,
         EventKind::Fished(true),
@@ -719,6 +741,7 @@ mod tests {
         EventKind::Chatted(Who::Sora),
         EventKind::Chatted(Who::Tsumugi),
         EventKind::RainStarted,
+        EventKind::SnowStarted,
         EventKind::Walked,
     ];
 
@@ -830,7 +853,12 @@ mod tests {
     fn fallback_always_passes_accept() {
         for who in Who::ALL {
             for hour in [6.5, 9., 12., 17.5, 20.] {
-                for weather in [Weather::Sunny, Weather::Cloudy, Weather::Rain] {
+                for weather in [
+                    Weather::Sunny,
+                    Weather::Cloudy,
+                    Weather::Rain,
+                    Weather::Snow,
+                ] {
                     let mut w = world(hour);
                     w.weather = weather;
                     for action in [

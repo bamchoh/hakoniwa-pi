@@ -927,6 +927,7 @@ dependencies = [
  "jiff 0.2.46",
  "log",
  "raden",
+ "reqwest",
  "serde",
  "serde_json",
  "signal-hook",

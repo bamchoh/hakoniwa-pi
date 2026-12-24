@@ -22,6 +22,14 @@ pub enum Weather {
     Sunny,
     Cloudy,
     Rain,
+    Snow,
+}
+
+impl Weather {
+    /// 外にいるとぬれるか。
+    pub fn wet(self) -> bool {
+        matches!(self, Weather::Rain | Weather::Snow)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -36,6 +44,7 @@ pub enum EventKind {
     Sunbathed,
     Chatted(Who),
     RainStarted,
+    SnowStarted,
     Walked,
 }
 
@@ -53,6 +62,8 @@ pub struct World {
     pub clock: Clock,
     /// 天気を固定する。
     pub fixed: Option<Weather>,
+    /// 本当の天気。分かっている間は、島もこれに合わせる。
+    pub real: Option<Weather>,
     /// 相手の選びやすさ。0〜100。
     pub friendship: [[u8; 4]; 4],
     seed: u64,
@@ -241,6 +252,7 @@ impl World {
             weather: Weather::Sunny,
             clock,
             fixed: None,
+            real: None,
             friendship: [[30; 4]; 4],
             seed,
             rng: Rng::new(seed),
@@ -282,7 +294,7 @@ impl World {
 
     /// 3 時間ごとの天気。同じ島の同じ時刻なら、いつ見ても同じ。
     fn forecast(&self, clock: Clock) -> Weather {
-        if let Some(weather) = self.fixed {
+        if let Some(weather) = self.fixed.or(self.real) {
             return weather;
         }
         let block = i64::from(clock.day) * 8 + (clock.hour / 3.) as i64;
@@ -303,9 +315,14 @@ impl World {
         let weather = self.forecast(clock);
         if weather != self.weather {
             self.weather = weather;
-            if weather == Weather::Rain {
+            let kind = match weather {
+                Weather::Rain => Some(EventKind::RainStarted),
+                Weather::Snow => Some(EventKind::SnowStarted),
+                _ => None,
+            };
+            if let Some(kind) = kind {
                 let awake = self.villagers.iter().filter(|v| v.action != Action::Sleep);
-                kinds.extend(awake.map(|v| (v.who, EventKind::RainStarted)));
+                kinds.extend(awake.map(|v| (v.who, kind)));
                 for who in Who::ALL {
                     let outside = matches!(self.get(who).plan, Action::Nap | Action::Sunbathe);
                     if outside && !self.get(who).indoors() {
@@ -462,7 +479,7 @@ impl World {
     fn choose(&mut self, who: Who) -> Action {
         let v = self.get(who);
         let (n, last, hour) = (v.needs, v.last, self.clock.hour);
-        let rain = self.weather == Weather::Rain;
+        let rain = self.weather.wet();
         let meal = [7.5, 12., 18.].iter().any(|m| (hour - m).abs() < 0.5);
         let mut list = vec![
             (Action::Idle, 0.25),
@@ -475,7 +492,7 @@ impl World {
             (Action::Fish, n.bored * 0.6),
             (Action::Farm, n.bored * 0.6 - if rain { 0.4 } else { 0. }),
         ];
-        if self.weather != Weather::Rain && (7. ..18.).contains(&hour) {
+        if !self.weather.wet() && (7. ..18.).contains(&hour) {
             let sun = if self.weather == Weather::Sunny {
                 0.3
             } else {
@@ -508,7 +525,7 @@ impl World {
 
     /// `action` をするために、場所を決めて歩き出す。
     fn begin(&mut self, who: Who, action: Action) {
-        let rain = self.weather == Weather::Rain;
+        let rain = self.weather.wet();
         let home = Place::Home(who);
         let here = self.get(who).place;
         let roll = self.rng.next();
@@ -717,9 +734,33 @@ mod tests {
     }
 
     #[test]
-    fn rain_sends_nappers_indoors() {
+    fn follows_the_real_weather_while_it_is_known() {
+        let mut w = World::new(at(12.), 3);
+        w.villagers.iter_mut().for_each(|v| v.action = Action::Idle);
+        let own = w.weather;
+        w.real = Some(Weather::Snow);
+        let events = w.step(0.1, at(12.));
+        assert_eq!(w.weather, Weather::Snow);
+        assert!(events.iter().any(|e| e.kind == EventKind::SnowStarted));
+        w.real = None;
+        w.step(0.1, at(12.));
+        assert_eq!(w.weather, own);
+        w.real = Some(Weather::Snow);
+        w.fixed = Some(Weather::Sunny);
+        w.step(0.1, at(12.));
+        assert_eq!(w.weather, Weather::Sunny);
+    }
+
+    #[test]
+    fn rain_and_snow_send_nappers_indoors() {
+        for weather in [Weather::Rain, Weather::Snow] {
+            naps_indoors(weather);
+        }
+    }
+
+    fn naps_indoors(weather: Weather) {
         let mut w = World::new(at(9.), 6);
-        w.fixed = Some(Weather::Rain);
+        w.fixed = Some(weather);
         let mut naps = 0;
         live(&mut w, 9., 10., |w, _| {
             for v in &w.villagers {

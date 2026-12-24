@@ -2,6 +2,7 @@
 # Pi 上で root として使う。はこにわを電源投入時に全画面で自動起動する。
 #   sudo ./install-kiosk.sh               導入と更新 (他の表示があれば自動起動だけ無効にする)
 #   sudo CLAUDE_KEY=FILE ./install-kiosk.sh  Claude API のキーも入れる (更新のときは要らない)
+#   sudo PLACE=FILE ./install-kiosk.sh       「緯度 経度」のファイル。その場所の本当の天気になる (同上)
 #   sudo ./install-kiosk.sh --uninstall   元に戻す (思い出 /var/lib/hakoniwa/data は残す)
 set -euo pipefail
 ((EUID == 0)) || { echo "root で実行してください" >&2; exit 1; }
@@ -37,6 +38,9 @@ case ${1:-} in
     mv "$opt/llm.new" "$opt/llm"
     if [[ -n ${CLAUDE_KEY:-} ]]; then
       install -m 400 -o hakoniwa -g hakoniwa "$CLAUDE_KEY" "$opt/claude.key"
+    fi
+    if [[ -n ${PLACE:-} ]]; then
+      install -m 400 -o hakoniwa -g hakoniwa "$PLACE" "$opt/place"
     fi
     install -m 644 "$dir"/{hakoniwa-kiosk.service,var-lib-hakoniwa-data.mount} "$units/"
     install -m 644 "$dir/90-hakoniwa.rules" "$rules/"

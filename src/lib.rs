@@ -10,6 +10,7 @@ pub mod memory;
 pub mod paint;
 pub mod scene;
 pub mod shell;
+pub mod sky;
 pub mod talk;
 pub mod villager;
 pub mod voice;
