@@ -1,0 +1,68 @@
+# はこにわ
+
+小さな島で、性格の違う 4 匹の動物がのんびり暮らすのを眺めるアプリ。Raspberry Pi 4 の画面いっぱいに動く。
+
+- もち (くま)、そら (うさぎ)、つむぎ (ねこ)、なみ (ペンギン) が、散歩、昼寝、釣り、畑、おしゃべりをして過ごす。
+- 島の時刻は現実と同じ。朝昼夜で明るさが変わり、晴れ、くもり、雨がある。夜はみんな家で寝る。
+- ひとこと、会話、寝る前の日記は、Pi の中の小さな言語モデルが書く。ネットにはつながない。
+- 動物をクリックすると、今の気分、仲の良さ、日記が見られる。Esc で終わる。
+
+## 使い方
+
+PC には Podman だけが要る。ビルドはコンテナの中で行う。
+
+```sh
+scripts/dev.sh cargo test
+scripts/dev.sh cargo build && scripts/preview.sh hakoniwa --time 14.5   # 窓を開かずに画面を画像にする
+scripts/dev.sh cargo run --example sheet target/sheet.png               # 住人のしぐさの一覧
+
+scripts/fetch-model.sh                                                  # 言語モデル (約 890MB) を取得
+scripts/dev.sh cargo build --release --target aarch64-unknown-linux-gnu
+scripts/deploy.sh pi@raspberrypi
+```
+
+Pi で (画面を使っているものは先に止める):
+
+```sh
+cd ~/hakoniwa
+./pi-run.sh 600 -- --llm ~/hakoniwa/llm --data ~/hakoniwa/data          # 10 分動かして、fps などをまとめる
+```
+
+| 引数 | 意味 |
+|---|---|
+| `--llm DIR` | `llama-server` と `.gguf` のあるフォルダ。なければ、用意した文で話す |
+| `--data DIR` | 記憶 (`memory.json`) を残すフォルダ。先に作っておく。なければ、終わると忘れる |
+| `--time 14.5` | 始まりの時刻 |
+| `--weather sunny\|cloudy\|rain` | 天気を固定する |
+| `--seed N` | 島の過ごし方を固定する |
+| `--snapshot FILE` | 1 枚描いて終わる |
+
+## しくみ
+
+- 動きは、眠気、空腹、さみしさ、退屈の 4 つの値と性格から決まる。言語モデルを待って止まることはない (`src/world.rs`)。
+- 言語モデルは別のプロセスで動き、画面より低い優先度で 2 コアだけ使う。頼むのは 60 秒以上あけ、75℃ 以上では休む (`src/llm.rs`)。
+- 出てくる文字を日本語だけに制限し、変な文は捨てて、用意した文を使う (`src/talk.rs`)。
+- 画面は変わった所だけを描き直し、30fps に抑える (`src/scene.rs`)。
+
+## 使っているもの
+
+- 言語モデル: [sarashina2.2-1b-instruct-v0.1](https://huggingface.co/sbintuitions/sarashina2.2-1b-instruct-v0.1) (MIT)。圧縮版は [mradermacher](https://huggingface.co/mradermacher/sarashina2.2-1b-instruct-v0.1-GGUF) のもの
+- 実行: [llama.cpp](https://github.com/ggml-org/llama.cpp) b13691 (MIT)
+- 描画: [raden](https://github.com/shiguredo/raden)。文字: BIZ UDPゴシック (OFL)
+
+どちらも `scripts/fetch-model.sh` が取得し、このリポジトリには含めない。
+
+## Pi 4 での実測
+
+2026-12-25、1920×1080、10 分、昼の島、言語モデルあり:
+
+| 項目 | 結果 |
+|---|---|
+| 滑らかさ | 平均 29.9fps、最低 26.7fps (上限 30) |
+| 1 コマの描画 | 約 1.6 ミリ秒 |
+| CPU (1 コア = 100%) | アプリ 6%、cage 5%。言語モデルは考えている間だけ 2 コア |
+| メモリ | アプリ 54MB、言語モデル 約 1.3GB |
+| 最高温度 | 78.4℃ |
+| 画面のハング | 0 |
+
+この間に頼んだ 7 文のうち 6 文がそのまま使えた。PC で 36 文を作らせた試験では 23 文が使えた (ひとこと 11/12、会話 7/12、日記 5/12)。残りは用意した文に置き換わる。

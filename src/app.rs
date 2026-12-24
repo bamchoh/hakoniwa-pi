@@ -1,0 +1,542 @@
+//! 島、記憶、ことば、絵をつなぐ。
+use std::{
+    io,
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+use jiff::{Zoned, civil::Weekday};
+
+use crate::{
+    card::{self, Card},
+    chara,
+    llm::Llm,
+    memory::{DiaryPage, Memory},
+    paint::{Painter, Rect},
+    scene::Scene,
+    shell::{Input, Screen},
+    talk::{Director, Topic, accept, fallback, prompt},
+    villager::{Action, Who},
+    world::{Clock, Weather, World},
+};
+
+/// 記憶を保存する間隔 (秒)。
+const SAVE: f64 = 600.;
+/// カードを開いておく秒数。
+const CARD: f64 = 30.;
+
+#[derive(Default)]
+pub struct Options {
+    /// 始まりの時刻。なければ本当の時刻。
+    pub hour: Option<f32>,
+    pub weather: Option<Weather>,
+    pub seed: Option<u64>,
+    /// 記憶を残すフォルダ。
+    pub data: Option<PathBuf>,
+    /// llama-server とモデルのあるフォルダ。
+    pub llm: Option<PathBuf>,
+}
+
+pub struct App {
+    pub world: World,
+    pub memory: Memory,
+    pub scene: Scene,
+    director: Director,
+    llm: Llm,
+    /// 言語モデルに頼んでいること。
+    pending: Option<Topic>,
+    data: Option<PathBuf>,
+    /// 最後に読んだか書いたファイルの中身。
+    on_disk: Option<Vec<u8>>,
+    /// 開いているカードと、閉じる時刻。
+    open: Option<(Who, f64)>,
+    clicks: Vec<(f32, f32)>,
+    now: f64,
+    saved: f64,
+    seed: u64,
+    hour: Option<f32>,
+    started: Instant,
+}
+
+impl App {
+    pub fn new(options: Options, clock: Clock) -> Self {
+        let clock_seed = || {
+            let time = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+            time.as_secs()
+        };
+        let seed = options.seed.unwrap_or_else(clock_seed);
+        let mut world = World::new(clock, seed);
+        if let Some(weather) = options.weather {
+            world.fixed = Some(weather);
+            world.weather = weather;
+        }
+        let mut app = Self {
+            world,
+            memory: Memory::default(),
+            scene: Scene::default(),
+            director: Director::new(seed),
+            llm: Llm::start(options.llm.as_deref()),
+            pending: None,
+            data: options.data,
+            on_disk: None,
+            open: None,
+            clicks: vec![],
+            now: 0.,
+            saved: 0.,
+            seed,
+            hour: options.hour,
+            started: Instant::now(),
+        };
+        if let Some(dir) = app.data.clone()
+            && let Err(error) = app.join_disk(&dir)
+        {
+            log::warn!("cannot read {}: {error}", dir.display());
+        }
+        app.remember_friends();
+        app.scene.label = label(&Zoned::now(), clock.hour, app.world.weather);
+        app
+    }
+
+    /// 本当の時刻。`--time` があれば、そこから進めた時刻。
+    pub fn clock(hour: Option<f32>, elapsed: f64) -> Clock {
+        let now = Zoned::now();
+        let epoch = jiff::civil::date(1970, 1, 1);
+        let day = epoch.until(now.date()).map_or(0, |span| span.get_days());
+        let time = now.time();
+        let real = f32::from(time.hour())
+            + f32::from(time.minute()) / 60.
+            + f32::from(time.second()) / 3600.;
+        match hour {
+            None => Clock { day, hour: real },
+            Some(start) => {
+                let hours = f64::from(start) + elapsed / 3600.;
+                Clock {
+                    day: day + (hours / 24.) as i32,
+                    hour: (hours % 24.) as f32,
+                }
+            }
+        }
+    }
+
+    fn remember_friends(&mut self) {
+        for a in Who::ALL {
+            for b in Who::ALL {
+                self.world.friendship[a as usize][b as usize] = self.memory.friendship(a, b);
+            }
+        }
+    }
+
+    pub fn click(&mut self, x: f32, y: f32) {
+        self.clicks.push((x, y));
+    }
+
+    /// `now` 秒まで進める。
+    pub fn tick(&mut self, now: f64, clock: Clock) {
+        let events = self.world.step((now - self.now) as f32, clock);
+        self.now = now;
+        if !events.is_empty() {
+            events.iter().for_each(|e| self.memory.record(e));
+            self.remember_friends();
+        }
+        self.talk(now);
+        self.show_card(now);
+        if now - self.saved >= SAVE {
+            self.saved = now;
+            self.save();
+        }
+    }
+
+    fn talk(&mut self, now: f64) {
+        if let Some(answer) = self.llm.poll()
+            && let Some(topic) = self.pending.take()
+        {
+            let today = match &topic {
+                Topic::Diary(who, day) => self.memory.today(*who, *day),
+                _ => vec![],
+            };
+            let line = match answer {
+                Ok(raw) => {
+                    let line = accept(&topic, &raw, &today);
+                    let mark = if line.is_some() { "said" } else { "rejected" };
+                    log::info!("{mark} {:?}: {}", topic.who(), raw.trim());
+                    line
+                }
+                Err(error) => {
+                    log::warn!("model: {error}");
+                    None
+                }
+            };
+            let line = line.unwrap_or_else(|| self.prepared(&topic));
+            self.speak(&topic, line, now);
+        }
+        if self.pending.is_some() {
+            return;
+        }
+        let Some(topic) = self.director.next(&self.world, &self.memory, now) else {
+            return;
+        };
+        let who = topic.who();
+        let question = prompt(&topic, &self.world, &self.memory);
+        if self.llm.ask(who as usize, question) {
+            if !matches!(topic, Topic::Diary(..)) {
+                self.world.think(who);
+            }
+            self.pending = Some(topic);
+        } else {
+            let line = self.prepared(&topic);
+            self.speak(&topic, line, now);
+        }
+    }
+
+    fn prepared(&self, topic: &Topic) -> String {
+        let seed = self.seed ^ (self.now * 10.) as u64;
+        fallback(topic, &self.world, &self.memory, seed)
+    }
+
+    /// 書けた文を、吹き出しか日記にする。もう話せない子の分は捨てる。
+    fn speak(&mut self, topic: &Topic, line: String, now: f64) {
+        let who = topic.who();
+        let v = self.world.get(who);
+        let action = v.action;
+        let gone = v.indoors() || action == Action::Sleep;
+        match topic {
+            Topic::Diary(_, day) => {
+                let day = *day;
+                self.memory.write_diary(who, DiaryPage { day, text: line });
+            }
+            Topic::Chat { to, heard, .. } if action == Action::Chat(*to) => {
+                if heard.is_none() {
+                    self.director.heard(who, *to, line.clone(), now);
+                }
+                self.world.say(who, line);
+            }
+            Topic::Mutter(_) if !gone => self.world.say(who, line),
+            _ => self.world.stop_thinking(who),
+        }
+    }
+
+    fn show_card(&mut self, now: f64) {
+        for (x, y) in std::mem::take(&mut self.clicks) {
+            let on_card = self.open.is_some() && card::AREA.contains(x, y);
+            let who = chara::hit(&self.world, x, y).filter(|_| !on_card);
+            let same = self.open.map(|o| o.0) == who;
+            self.open = who.filter(|_| !same).map(|who| (who, now + CARD));
+        }
+        self.open = self.open.filter(|(_, until)| now < *until);
+        let card = |(who, _)| Card::new(who, &self.world, &self.memory);
+        self.scene.card = self.open.map(card);
+    }
+
+    /// 知らない中身のファイルがあれば読み込み、今の島の記憶をそこへ足す。
+    ///
+    /// USB メモリは、始まった後に見えるようになることがある。
+    fn join_disk(&mut self, dir: &Path) -> io::Result<()> {
+        let found = Memory::read(dir)?;
+        if found.is_some() && found != self.on_disk {
+            let mut old = Memory::parse(dir, found.as_deref().unwrap_or_default());
+            old.absorb(&self.memory);
+            self.memory = old;
+            self.on_disk = found;
+            self.remember_friends();
+        }
+        Ok(())
+    }
+
+    fn save(&mut self) {
+        let Some(dir) = self.data.clone() else { return };
+        let result = self.join_disk(&dir).and_then(|()| {
+            // 夜の間など、変わっていなければ書かない
+            if Some(self.memory.to_json()) != self.on_disk {
+                self.on_disk = Some(self.memory.save(&dir)?);
+            }
+            Ok(())
+        });
+        if let Err(error) = result {
+            log::warn!("cannot save to {}: {error}", dir.display());
+        }
+    }
+}
+
+fn label(date: &Zoned, hour: f32, weather: Weather) -> String {
+    let weekday = match date.weekday() {
+        Weekday::Monday => "月",
+        Weekday::Tuesday => "火",
+        Weekday::Wednesday => "水",
+        Weekday::Thursday => "木",
+        Weekday::Friday => "金",
+        Weekday::Saturday => "土",
+        Weekday::Sunday => "日",
+    };
+    let sky = match weather {
+        Weather::Sunny => "晴れ",
+        Weather::Cloudy => "くもり",
+        Weather::Rain => "雨",
+    };
+    let minutes = (hour * 60. + 0.01) as u32;
+    let (h, m) = (minutes / 60, minutes % 60);
+    format!(
+        "{}月{}日({weekday}) {h}:{m:02} {sky}",
+        date.month(),
+        date.day()
+    )
+}
+
+impl Screen for App {
+    fn name(&self) -> &str {
+        "hakoniwa"
+    }
+
+    fn input(&mut self, input: Input) -> bool {
+        match input {
+            Input::Click(x, y) => self.click(x, y),
+            Input::Key(key) => return key != "escape",
+            Input::Move(..) => {}
+        }
+        true
+    }
+
+    fn draw(&mut self, now: Instant, full: bool, p: &mut Painter) -> Vec<Rect> {
+        let seconds = (now - self.started).as_secs_f64();
+        let clock = Self::clock(self.hour, seconds);
+        self.tick(seconds, clock);
+        self.scene.label = label(&Zoned::now(), clock.hour, self.world.weather);
+        self.scene.draw(&self.world, seconds, full, p)
+    }
+
+    fn idle(&mut self, now: Instant) {
+        let end = (now - self.started).as_secs_f64();
+        // 世界は 1 回に 0.1 秒までしか進まないので、分けて進める
+        let from = self.now.max(end - 2.);
+        for i in 1..=10 {
+            let seconds = from + (end - from) * f64::from(i) / 10.;
+            self.tick(seconds, Self::clock(self.hour, seconds));
+        }
+    }
+
+    fn close(&mut self) {
+        self.save();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        villager::Place,
+        world::{Event, EventKind},
+    };
+
+    fn at(hour: f32) -> Clock {
+        Clock { day: 40, hour }
+    }
+
+    fn app(hour: f32) -> App {
+        App::new(
+            Options {
+                hour: Some(hour),
+                seed: Some(3),
+                weather: Some(Weather::Sunny),
+                ..Options::default()
+            },
+            at(hour),
+        )
+    }
+
+    #[test]
+    fn click_opens_and_closes_the_card() {
+        let mut a = app(12.);
+        a.tick(0., at(12.));
+        let (x, y) = a.world.get(Who::Nami).pos;
+        a.click(x, y - 40.);
+        a.tick(1., at(12.));
+        assert_eq!(a.scene.card.as_ref().map(|c| c.who), Some(Who::Nami));
+        let (x, y) = a.world.get(Who::Nami).pos;
+        a.click(x, y - 40.);
+        a.tick(2., at(12.));
+        assert!(a.scene.card.is_none());
+
+        a.click(x, y - 40.);
+        a.tick(3., at(12.));
+        a.tick(32., at(12.));
+        assert!(a.scene.card.is_some());
+        a.tick(34., at(12.));
+        assert!(a.scene.card.is_none());
+    }
+
+    #[test]
+    fn card_shows_the_latest_diary() {
+        let mut a = app(12.);
+        for (day, text) in [(38, "おととい。"), (39, "きのうの日記。")] {
+            let page = DiaryPage {
+                day,
+                text: text.into(),
+            };
+            a.memory.write_diary(Who::Mochi, page);
+        }
+        let card = Card::new(Who::Mochi, &a.world, &a.memory);
+        assert_eq!(
+            card.pages[0],
+            ("きのう".into(), vec!["きのうの日記。".into()])
+        );
+        assert_eq!(card.pages[1].0, "2日前");
+    }
+
+    #[test]
+    fn island_lives_without_llm() {
+        let mut a = app(6.);
+        let mut spoke = [0; 4];
+        let mut before: [Option<String>; 4] = Default::default();
+        for i in 0..(18 * 36_000) {
+            let seconds = f64::from(i) * 0.1;
+            a.tick(seconds, at(6. + (seconds / 3600.) as f32));
+            for v in &a.world.villagers {
+                let text = v.bubble.as_ref().map(|b| b.text.clone());
+                let old = &mut before[v.who as usize];
+                if text.is_some() && text != *old {
+                    spoke[v.who as usize] += 1;
+                }
+                *old = text;
+            }
+        }
+        for who in Who::ALL {
+            assert!(spoke[who as usize] > 20, "{who:?} {spoke:?}");
+            assert_eq!(a.memory.diary(who).len(), 1, "{who:?}");
+        }
+        assert!(a.memory.friendship(Who::Mochi, Who::Sora) >= 30);
+    }
+
+    #[test]
+    fn reply_to_a_sleeping_villager_is_dropped() {
+        let mut a = app(23.);
+        a.tick(0., at(23.));
+        assert_eq!(a.world.get(Who::Sora).place, Place::Home(Who::Sora));
+        a.speak(&Topic::Mutter(Who::Sora), "まだ起きてるよ。".into(), 0.);
+        assert!(a.world.get(Who::Sora).bubble.is_none());
+        // 日記は寝ていても書ける
+        a.speak(&Topic::Diary(Who::Sora, 40), "畑で遊んだよ。".into(), 0.);
+        assert_eq!(a.memory.diary(Who::Sora).len(), 1);
+    }
+
+    #[test]
+    fn a_late_memory_folder_is_joined_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("hakoniwa-late-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut old = Memory::default();
+        for day in 10..20 {
+            let text = "むかしの日記。".into();
+            old.write_diary(Who::Mochi, DiaryPage { day, text });
+        }
+        let options = Options {
+            hour: Some(12.),
+            data: Some(dir.clone()),
+            ..Options::default()
+        };
+        // 始まったときは USB メモリがまだ見えず、後から現れる
+        let mut a = App::new(options, at(12.));
+        a.memory.record(&Event {
+            day: 40,
+            hour: 12.,
+            who: Who::Mochi,
+            kind: EventKind::Farmed,
+        });
+        std::fs::create_dir_all(&dir).unwrap();
+        old.save(&dir).unwrap();
+        a.tick(601., at(12.));
+        let saved = Memory::load(&dir);
+        assert_eq!(saved.diary(Who::Mochi).len(), 10);
+        assert_eq!(saved.today(Who::Mochi, 40).len(), 1);
+        assert_eq!(a.memory.diary(Who::Mochi).len(), 10);
+    }
+
+    #[test]
+    fn most_chats_are_answered_even_when_the_model_is_slow() {
+        for delay in [0., 12., 26.] {
+            let (mut opened, mut answered) = (0, 0);
+            let mut a = app(9.);
+            let mut waiting: Option<(Topic, f64)> = None;
+            for i in 0..(10 * 36_000) {
+                let now = f64::from(i) * 0.1;
+                a.world.step(0.1, at(9. + (now / 3600.) as f32));
+                if let Some((topic, due)) = waiting.take() {
+                    if now >= due {
+                        let line = a.prepared(&topic);
+                        a.speak(&topic, line, now);
+                        let said = a.world.get(topic.who()).bubble.is_some();
+                        if let Topic::Chat { heard, .. } = &topic
+                            && said
+                        {
+                            *(if heard.is_some() {
+                                &mut answered
+                            } else {
+                                &mut opened
+                            }) += 1;
+                        }
+                    } else {
+                        waiting = Some((topic, due));
+                    }
+                } else if let Some(topic) = a.director.next(&a.world, &a.memory, now) {
+                    a.world.think(topic.who());
+                    waiting = Some((topic, now + delay));
+                }
+            }
+            assert!(opened > 20, "{delay} {opened}");
+            assert!(
+                answered * 100 >= opened * 95,
+                "{delay}: {answered}/{opened}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_diary_answered_after_midnight_belongs_to_the_day_before() {
+        let mut a = app(23.);
+        a.speak(
+            &Topic::Diary(Who::Nami, 39),
+            "畑の世話をしました。".into(),
+            0.,
+        );
+        assert_eq!(a.memory.diary(Who::Nami)[0].day, 39);
+    }
+
+    #[test]
+    fn the_island_goes_on_while_the_screen_is_off() {
+        let mut a = app(12.);
+        a.world.villagers[0].left = 100.;
+        for i in 1..=20 {
+            a.idle(a.started + std::time::Duration::from_secs(i));
+        }
+        let left = a.world.villagers[0].left;
+        assert!((left - 80.).abs() < 0.5, "{left}");
+    }
+
+    #[test]
+    fn saves_every_ten_minutes_and_on_exit() {
+        let dir = std::env::temp_dir().join(format!("hakoniwa-app-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut a = App::new(
+            Options {
+                hour: Some(12.),
+                data: Some(dir.clone()),
+                ..Options::default()
+            },
+            at(12.),
+        );
+        std::fs::create_dir_all(&dir).unwrap();
+        let event = |kind| Event {
+            day: 40,
+            hour: 12.,
+            who: Who::Nami,
+            kind,
+        };
+        let saved = || Memory::load(&dir).today(Who::Nami, 40).len();
+        a.memory.record(&event(EventKind::Fished(true)));
+        a.tick(1., at(12.));
+        a.tick(599., at(12.));
+        assert_eq!(saved(), 0);
+        a.tick(601., at(12.));
+        assert_eq!(saved(), 1);
+        a.memory.record(&event(EventKind::Farmed));
+        a.close();
+        assert_eq!(saved(), 2);
+    }
+}

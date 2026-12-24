@@ -1,0 +1,20 @@
+//! 小さな島で動物たちがのんびり暮らす、眺めるアプリの部品。
+pub mod app;
+pub mod card;
+pub mod chara;
+pub mod damage;
+pub mod fps;
+pub mod llm;
+pub mod memory;
+pub mod paint;
+pub mod scene;
+pub mod shell;
+pub mod talk;
+pub mod villager;
+pub mod world;
+
+/// 自分のログは info から、ライブラリは warn から出す。
+pub fn init_log() {
+    let default = env_logger::Env::default().default_filter_or("warn,hakoniwa=info");
+    env_logger::Builder::from_env(default).init();
+}

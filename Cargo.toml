@@ -1,0 +1,25 @@
+[package]
+name = "hakoniwa"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+raden = "=2026.2.0"
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen"] }
+softbuffer = { version = "0.4.8", default-features = false, features = ["wayland", "wayland-dlopen"] }
+env_logger = "0.11"
+log = "0.4"
+jiff = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+signal-hook = { version = "0.3", default-features = false }
+ureq = { version = "3", default-features = false }
+
+[profile.dev]
+debug = "line-tables-only"
+# 描画のテストは画素を大量に扱う
+opt-level = 1
+
+[profile.release]
+strip = "debuginfo"

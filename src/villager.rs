@@ -1,0 +1,102 @@
+//! 住人の名前、性格、今の様子。
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Who {
+    Mochi,
+    Sora,
+    Tsumugi,
+    Nami,
+}
+
+impl Who {
+    pub const ALL: [Who; 4] = [Who::Mochi, Who::Sora, Who::Tsumugi, Who::Nami];
+
+    pub fn name(self) -> &'static str {
+        ["もち", "そら", "つむぎ", "なみ"][self as usize]
+    }
+
+    /// 寝る時刻と起きる時刻。
+    pub fn hours(self) -> (f32, f32) {
+        [(21., 7.), (21.5, 6.), (22., 7.5), (21.25, 5.5)][self as usize]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Place {
+    Home(Who),
+    Field,
+    Pond,
+    Plaza,
+    Tree,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Action {
+    Idle,
+    Walk,
+    Nap,
+    Sleep,
+    Fish,
+    Farm,
+    Eat,
+    Sunbathe,
+    Chat(Who),
+}
+
+/// 0 で満ち足りていて、1 で一番つらい。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Needs {
+    pub sleepy: f32,
+    pub hungry: f32,
+    pub lonely: f32,
+    pub bored: f32,
+}
+
+impl Needs {
+    /// 今の気分をひとことで。
+    pub fn mood(&self) -> &'static str {
+        let list = [
+            (self.sleepy, "うとうと"),
+            (self.hungry, "おなかがすいた"),
+            (self.lonely, "だれかと話したい"),
+            (self.bored, "なにかしたい"),
+        ];
+        let worst = list.into_iter().max_by(|a, b| a.0.total_cmp(&b.0));
+        worst.filter(|w| w.0 > 0.6).map_or("ごきげん", |w| w.1)
+    }
+}
+
+/// 頭の上に出す吹き出し。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bubble {
+    pub text: String,
+    /// 消えるまでの秒数。
+    pub left: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Villager {
+    pub who: Who,
+    pub pos: (f32, f32),
+    pub action: Action,
+    pub needs: Needs,
+    pub bubble: Option<Bubble>,
+    /// ことばを考えている残り時間の上限 (秒)。0 なら考えていない。
+    pub thinking: f32,
+    pub facing_left: bool,
+    /// 今いる、または向かっている場所。
+    pub place: Place,
+    pub(crate) route: Vec<(f32, f32)>,
+    pub(crate) plan: Action,
+    pub(crate) left: f32,
+    pub(crate) last: Action,
+}
+
+impl Villager {
+    /// 家の中にいて、外から見えない。
+    pub fn indoors(&self) -> bool {
+        matches!(self.place, Place::Home(_))
+            && matches!(self.action, Action::Sleep | Action::Nap | Action::Eat)
+    }
+}

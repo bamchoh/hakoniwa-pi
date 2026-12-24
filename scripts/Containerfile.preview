@@ -1,0 +1,4 @@
+# Pi なしで窓を開いて画面を画像にするための環境 (scripts/preview.sh が使う)
+FROM localhost/hakoniwa-dev
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    cage grim wlr-randr libgl1-mesa-dri libegl1 libgles2 && rm -rf /var/lib/apt/lists/*
