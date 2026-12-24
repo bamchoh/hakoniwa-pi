@@ -188,6 +188,10 @@ impl Llm {
         self.busy
     }
 
+    pub fn busy(&self) -> bool {
+        self.busy
+    }
+
     /// 返事が届いていれば受け取る。待たない。
     pub fn poll(&mut self) -> Option<Result<String, String>> {
         let answer = match self.link.as_ref()?.answer.try_recv() {
@@ -259,6 +263,8 @@ mod tests {
             examples: vec![("q".into(), "a".into())],
             user: "u".into(),
             grammar: "root ::= \"a\"".into(),
+            rules: String::new(),
+            diary: false,
         }
     }
 

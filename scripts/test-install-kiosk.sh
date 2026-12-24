@@ -27,7 +27,8 @@ check() { [[ $2 == "$3" ]] && echo "ok: $1" || { echo "NG: $1 ($2)"; exit 1; }; 
 gpui() { [[ -e $ENABLED ]] && echo on || echo off; }
 left() { ls -d /opt/hakoniwa /etc/systemd/system/*hakoniwa* /etc/udev/rules.d/*hakoniwa* 2>/dev/null || true; }
 
-"$work/src/install-kiosk.sh"
+echo secret >"$work/key"
+CLAUDE_KEY=$work/key "$work/src/install-kiosk.sh"
 mv "$work/src/llm/new.gguf" "$work/src/llm/newer.gguf"; echo memory >/var/lib/hakoniwa/data/memory.json
 "$work/src/install-kiosk.sh"   # 更新のための 2 回目でも壊れない
 check "gpui 版を 1 回だけ無効にする" "$(count 'disable --now gpui-kiosk.service')" 1
@@ -35,6 +36,7 @@ check "gpui 版は無効" "$(gpui)" off
 check "フォントを置く" "$(ls /opt/hakoniwa/fonts)" a.ttf
 check "モデルは新しい物だけにする" "$(cd /opt/hakoniwa/llm && ls *.gguf)" newer.gguf
 check "記憶のフォルダはアプリの利用者の物" "$(stat -c %U /var/lib/hakoniwa/data)" hakoniwa
+check "キーはアプリの利用者だけが読め、更新しても残る" "$(stat -c "%U %a" /opt/hakoniwa/claude.key) $(cat /opt/hakoniwa/claude.key)" "hakoniwa 400 secret"
 "$work/src/install-kiosk.sh" --uninstall
 check "gpui 版を 1 回だけ有効に戻す" "$(count 'enable --now gpui-kiosk.service')" 1
 check "プログラムを残さない" "$(left)" ""
@@ -45,6 +47,7 @@ FAIL=disable "$work/src/install-kiosk.sh" 2>/dev/null && { echo "NG: 失敗す�
 check "中断した導入の後でも gpui 版を戻す" "$(gpui)" on
 
 "$work/src/install-kiosk.sh"
+check "キーがなくても導入できる" "$(ls /opt/hakoniwa/claude.key 2>/dev/null)" ""
 status=0; message=$(FAIL=enable "$work/src/install-kiosk.sh" --uninstall 2>&1) || status=$?
 check "戻せなければ終了コード 1" "$status" 1
 check "戻せなかったユニットを示す" "$(grep -c 'gpui-kiosk.service' <<<"$message")" 1

@@ -10,13 +10,13 @@ use jiff::{Zoned, civil::Weekday};
 use crate::{
     card::{self, Card},
     chara,
-    llm::Llm,
     memory::{DiaryPage, Memory},
     paint::{Painter, Rect},
     scene::Scene,
     shell::{Input, Screen},
     talk::{Director, Topic, accept, fallback, prompt},
     villager::{Action, Who},
+    voice::Voice,
     world::{Clock, Weather, World},
 };
 
@@ -35,6 +35,8 @@ pub struct Options {
     pub data: Option<PathBuf>,
     /// llama-server とモデルのあるフォルダ。
     pub llm: Option<PathBuf>,
+    /// Claude API のキーを書いたファイル。
+    pub claude: Option<PathBuf>,
 }
 
 pub struct App {
@@ -42,7 +44,7 @@ pub struct App {
     pub memory: Memory,
     pub scene: Scene,
     director: Director,
-    llm: Llm,
+    voice: Voice,
     /// 言語モデルに頼んでいること。
     pending: Option<Topic>,
     data: Option<PathBuf>,
@@ -75,7 +77,7 @@ impl App {
             memory: Memory::default(),
             scene: Scene::default(),
             director: Director::new(seed),
-            llm: Llm::start(options.llm.as_deref()),
+            voice: Voice::start(options.claude.as_deref(), options.llm.as_deref()),
             pending: None,
             data: options.data,
             on_disk: None,
@@ -147,7 +149,7 @@ impl App {
     }
 
     fn talk(&mut self, now: f64) {
-        if let Some(answer) = self.llm.poll()
+        if let Some(answer) = self.voice.poll()
             && let Some(topic) = self.pending.take()
         {
             let today = match &topic {
@@ -177,7 +179,7 @@ impl App {
         };
         let who = topic.who();
         let question = prompt(&topic, &self.world, &self.memory);
-        if self.llm.ask(who as usize, question) {
+        if self.voice.ask(who as usize, question, self.world.clock.day) {
             if !matches!(topic, Topic::Diary(..)) {
                 self.world.think(who);
             }

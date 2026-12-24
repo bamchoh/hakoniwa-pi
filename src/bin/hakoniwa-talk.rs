@@ -1,6 +1,7 @@
 //! 本物のモデルにせりふを書かせ、検査を通る割合を見る。
 //!
-//! hakoniwa-talk PORT [回数]   (llama-server は別に動かしておく)
+//! hakoniwa-talk PORT [回数]      (llama-server は別に動かしておく)
+//! hakoniwa-talk KEYFILE [回数]   (Claude API。料金がかかる)
 use std::{thread::sleep, time::Duration, time::Instant};
 
 use hakoniwa::{
@@ -8,14 +9,19 @@ use hakoniwa::{
     memory::Memory,
     talk::{Topic, accept, prompt},
     villager::{Action, Place, Who},
+    voice::Voice,
     world::{Clock, Event, EventKind, Weather, World},
 };
 
 fn main() {
+    hakoniwa::init_log();
     let mut args = std::env::args().skip(1);
-    let port = args.next().and_then(|a| a.parse().ok()).expect("PORT");
+    let from = args.next().expect("PORT or KEYFILE");
     let count: usize = args.next().and_then(|a| a.parse().ok()).unwrap_or(24);
-    let mut llm = Llm::connect(port);
+    let mut voice = match from.parse() {
+        Ok(port) => Voice::with(None, Llm::connect(port)),
+        Err(_) => Voice::start(Some(from.as_ref()), None),
+    };
     let mut memory = Memory::default();
     let kinds = [
         EventKind::Overslept,
@@ -60,14 +66,24 @@ fn main() {
             _ => Topic::Diary(who, 1),
         };
         let start = Instant::now();
-        assert!(llm.ask(i % 4, prompt(&topic, &world, &memory)));
+        let prompt = prompt(&topic, &world, &memory);
+        if !voice.ask(i % 4, prompt, 1) {
+            println!("cannot ask");
+            break;
+        }
         let raw = loop {
-            match llm.poll() {
+            match voice.poll() {
                 Some(answer) => break answer,
                 None => sleep(Duration::from_millis(5)),
             }
         };
-        let raw = raw.unwrap_or_else(|e| panic!("{e}"));
+        let raw = match raw {
+            Ok(raw) => raw,
+            Err(error) => {
+                println!("{error}");
+                break;
+            }
+        };
         let ok = accept(&topic, &raw, &memory.today(who, 1));
         good[kind].1 += 1;
         good[kind].0 += usize::from(ok.is_some());

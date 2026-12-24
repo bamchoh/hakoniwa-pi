@@ -18,9 +18,9 @@ StandardOutput=journal
 StandardError=journal
 UtmpIdentifier=tty1
 UtmpMode=user
-# Pi には電池式の時計がないので、時刻が合うのを 20 秒まで待つ。合わなくても始める
-ExecStartPre=-/usr/bin/timeout 20 /bin/sh -c 'until [ -e /run/systemd/timesync/synchronized ]; do sleep 0.5; done'
-ExecStart=/usr/bin/cage -- /opt/hakoniwa/hakoniwa --llm /opt/hakoniwa/llm --data /var/lib/hakoniwa/data
+# Pi には電池式の時計がないので、時刻が合うのを 40 秒まで待つ。合わなくても始める
+ExecStartPre=-/usr/bin/timeout 40 /bin/sh -c 'until [ -e /run/systemd/timesync/synchronized ]; do sleep 0.5; done'
+ExecStart=/usr/bin/cage -- /opt/hakoniwa/hakoniwa --llm /opt/hakoniwa/llm --claude /opt/hakoniwa/claude.key --data /var/lib/hakoniwa/data
 Restart=always
 RestartSec=2
 TimeoutStopSec=20

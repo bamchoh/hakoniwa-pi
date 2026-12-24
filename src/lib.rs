@@ -2,6 +2,7 @@
 pub mod app;
 pub mod card;
 pub mod chara;
+pub mod claude;
 pub mod damage;
 pub mod fps;
 pub mod llm;
@@ -11,6 +12,7 @@ pub mod scene;
 pub mod shell;
 pub mod talk;
 pub mod villager;
+pub mod voice;
 pub mod world;
 
 /// 自分のログは info から、ライブラリは warn から出す。

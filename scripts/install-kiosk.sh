@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Pi 上で root として使う。はこにわを電源投入時に全画面で自動起動する。
 #   sudo ./install-kiosk.sh               導入と更新 (他の表示があれば自動起動だけ無効にする)
+#   sudo CLAUDE_KEY=FILE ./install-kiosk.sh  Claude API のキーも入れる (更新のときは要らない)
 #   sudo ./install-kiosk.sh --uninstall   元に戻す (思い出 /var/lib/hakoniwa/data は残す)
 set -euo pipefail
 ((EUID == 0)) || { echo "root で実行してください" >&2; exit 1; }
@@ -34,6 +35,9 @@ case ${1:-} in
     chmod 755 "$opt/llm.new/llama-server"
     rm -rf "$opt/llm"
     mv "$opt/llm.new" "$opt/llm"
+    if [[ -n ${CLAUDE_KEY:-} ]]; then
+      install -m 400 -o hakoniwa -g hakoniwa "$CLAUDE_KEY" "$opt/claude.key"
+    fi
     install -m 644 "$dir"/{hakoniwa-kiosk.service,var-lib-hakoniwa-data.mount} "$units/"
     install -m 644 "$dir/90-hakoniwa.rules" "$rules/"
     # 戻せるように、無効にしたユニットを記録する

@@ -35,6 +35,9 @@ pub struct Prompt {
     pub user: String,
     /// 出してよい文字と長さ (GBNF)。
     pub grammar: String,
+    /// 出してよい文字と長さを、ことばで書いたもの (Claude に使う)。
+    pub rules: String,
+    pub diary: bool,
 }
 
 /// 文に使ってよい文字。英語や記号の混ざった文を出させない。
@@ -50,7 +53,14 @@ impl Who {
             Who::Mochi => &["だも。"],
             Who::Sora => &["だよ。", "だね。", "よ。", "ね。"],
             Who::Tsumugi => &["にゃ。"],
-            Who::Nami => &["です。", "ます。", "ました。", "ですね。"],
+            Who::Nami => &[
+                "です。",
+                "ます。",
+                "ました。",
+                "ですね。",
+                "ますね。",
+                "ましたね。",
+            ],
         }
     }
 
@@ -275,6 +285,8 @@ pub fn prompt(topic: &Topic, world: &World, memory: &Memory) -> Prompt {
             examples: vec![("畑の世話をした。友だちとパンを食べた。".into(), example)],
             user: facts,
             grammar: format!("root ::= s s\ns ::= c{{{low},{high}}} ({endings})\nc ::= {LETTERS}"),
+            rules: rules(who, 2, high),
+            diary: true,
         };
     }
     let mut user = scene(who, world);
@@ -293,7 +305,21 @@ pub fn prompt(topic: &Topic, world: &World, memory: &Memory) -> Prompt {
         examples: who.examples().map(|(q, a)| (q.into(), a.into())).to_vec(),
         user,
         grammar: format!("root ::= c{{{low},{high}}} ({endings})\nc ::= {LETTERS}"),
+        rules: rules(who, 1, high),
+        diary: false,
     }
+}
+
+fn rules(who: Who, sentences: usize, high: usize) -> String {
+    let endings: Vec<_> = who.endings().iter().map(|e| format!("「{e}」")).collect();
+    // 検査の上限ちょうどは捨てられるので、余裕を持たせる
+    format!(
+        "書く文はちょうど{sentences}つ。1つの文は{}文字まで。どの文も必ず{}で終える。\
+         「。」は文の終わりだけに使う。ひらがな、カタカナ、漢字、「、」だけで書き、数字、英字、かぎかっこ、改行は使わない。\
+         小さな子も見る、おだやかな島の話にする。説明や前置きは付けず、本文だけを答える。",
+        high - 4,
+        endings.join("か")
+    )
 }
 
 trait Quoted {
@@ -758,6 +784,15 @@ mod tests {
         assert!(line(Who::Mochi).is_some());
         for who in [Who::Sora, Who::Tsumugi, Who::Nami] {
             assert_eq!(line(who), None, "{who:?}");
+        }
+    }
+
+    #[test]
+    fn nami_may_speak_softly() {
+        let topic = Topic::Mutter(Who::Nami);
+        for raw in ["空がだんだん赤くなってきましたね。", "ゆっくり育ちますね。"]
+        {
+            assert!(accept(&topic, raw, &[]).is_some(), "{raw}");
         }
     }
 

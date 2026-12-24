@@ -4,7 +4,7 @@
 
 - もち (くま)、そら (うさぎ)、つむぎ (ねこ)、なみ (ペンギン) が、散歩、昼寝、釣り、畑、おしゃべりをして過ごす。
 - 島の時刻は現実と同じ。朝昼夜で明るさが変わり、晴れ、くもり、雨がある。夜はみんな家で寝る。
-- ひとこと、会話、寝る前の日記は、Pi の中の小さな言語モデルが書く。ネットにはつながない。
+- ひとこと、会話、寝る前の日記は、Pi の中の小さな言語モデルが書く。Claude API のキーを入れると Claude が書き、ネットが切れたときだけ Pi の中のモデルに戻る。
 - 動物をクリックすると、今の気分、仲の良さ、日記が見られる。Esc で終わる。
 
 ## 使い方
@@ -38,6 +38,13 @@ cd ~/hakoniwa && sudo ./install-kiosk.sh                    # 更新も同じ。
 sudo raspi-config nonint enable_overlayfs && sudo reboot    # 保護を戻す
 ```
 
+Claude に話させるときは、[Claude Console](https://platform.claude.com/keys/api-keys) で作ったキーを SD カードに残らない所へ送り、導入のときに渡す。2 回目からは要らない。
+
+```sh
+ssh pi@raspberrypi 'umask 077; cat > /dev/shm/claude.key' < ~/.config/hakoniwa/claude.key           # PC で
+sudo CLAUDE_KEY=/dev/shm/claude.key ./install-kiosk.sh; rm /dev/shm/claude.key                       # Pi で
+```
+
 思い出は `/var/lib/hakoniwa/data` に残る。保護があるときは、`HAKONIWA` という名前の ext4 の USB メモリを挿すと、自動でそこに残る。USB メモリの準備 (中身はすべて消える):
 
 ```sh
@@ -48,6 +55,7 @@ sudo mkfs.ext4 -L HAKONIWA -E root_owner=$(id -u hakoniwa):$(id -g hakoniwa) /de
 | 引数 | 意味 |
 |---|---|
 | `--llm DIR` | `llama-server` と `.gguf` のあるフォルダ。なければ、用意した文で話す |
+| `--claude FILE` | Claude API のキーを書いたファイル。なければネットにはつながない |
 | `--data DIR` | 記憶 (`memory.json`) を残すフォルダ。先に作っておく。なければ、終わると忘れる |
 | `--time 14.5` | 始まりの時刻 |
 | `--weather sunny\|cloudy\|rain` | 天気を固定する |
@@ -59,6 +67,7 @@ sudo mkfs.ext4 -L HAKONIWA -E root_owner=$(id -u hakoniwa):$(id -g hakoniwa) /de
 - 動きは、眠気、空腹、さみしさ、退屈の 4 つの値と性格から決まる。言語モデルを待って止まることはない (`src/world.rs`)。
 - 言語モデルは別のプロセスで動き、画面より低い優先度で 2 コアだけ使う。頼むのは 60 秒以上あけ、75℃ 以上では休む (`src/llm.rs`)。
 - 出てくる文字を日本語だけに制限し、変な文は捨てて、用意した文を使う (`src/talk.rs`)。
+- Claude は、せりふを Haiku 5.5、日記を Opus 5.6 で書く。頼むのは 1 日 1000 回まで。失敗したら 5 分休み、その間は Pi の中のモデルを使う (`src/claude.rs`, `src/voice.rs`)。送るのは性格、時刻、天気、できごと、最近のせりふだけ。
 - 画面は変わった所だけを描き直し、30fps に抑える (`src/scene.rs`)。
 
 ## 使っているもの
@@ -82,4 +91,4 @@ sudo mkfs.ext4 -L HAKONIWA -E root_owner=$(id -u hakoniwa):$(id -g hakoniwa) /de
 | 最高温度 | 78.4℃ |
 | 画面のハング | 0 |
 
-この間に頼んだ 7 文のうち 6 文がそのまま使えた。PC で 36 文を作らせた試験では 23 文が使えた (ひとこと 11/12、会話 7/12、日記 5/12)。残りは用意した文に置き換わる。
+この間に頼んだ 7 文のうち 6 文がそのまま使えた。PC で 36 文を作らせた試験では 23 文が使えた (ひとこと 11/12、会話 7/12、日記 5/12)。残りは用意した文に置き換わる。同じ場面で Claude は 33 文が使えた (11/12、11/12、11/12)。使った量から計算した料金は月 $2〜3 (2026-12 の価格)。

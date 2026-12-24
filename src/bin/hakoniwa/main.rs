@@ -1,4 +1,4 @@
-//! hakoniwa [--time 14.5] [--weather sunny|cloudy|rain] [--seed N] [--data DIR] [--llm DIR] [--snapshot FILE]
+//! hakoniwa [--time 14.5] [--weather sunny|cloudy|rain] [--seed N] [--data DIR] [--llm DIR] [--claude KEYFILE] [--snapshot FILE]
 use std::path::PathBuf;
 
 use hakoniwa::{
@@ -31,6 +31,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<(Options, Option<Path
             "--seed" => options.seed = Some(value.parse().map_err(|_| bad())?),
             "--data" => options.data = Some(value.into()),
             "--llm" => options.llm = Some(value.into()),
+            "--claude" => options.claude = Some(value.into()),
             "--snapshot" => snapshot = Some(value.into()),
             _ => return Err(format!("unknown option: {name}")),
         }
