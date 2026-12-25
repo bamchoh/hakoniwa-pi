@@ -29,6 +29,8 @@ pub struct Pose {
     talk: bool,
     /// 畑ですること。0 水やり、1 くわ、2 収穫。
     chore: u8,
+    /// くわか金づちの 1 振りの、何コマ目か。
+    swing: u8,
     /// 収穫している野菜。
     crop: Crop,
     /// 見つけた虫。
@@ -40,6 +42,55 @@ pub struct Pose {
 /// 釣りの山場の、1 秒のコマ数。
 const CATCH_RATE: f32 = 15.;
 
+/// くわと金づちを 1 回振る秒数。
+const HOE: f32 = 2.5;
+const HAMMER: f32 = 2.;
+/// ブランコが 1 往復する秒数。
+const RIDE: f32 = 3.;
+/// 1 秒のコマ数。速い振り下ろしが見えるように、細かくする。
+const SWING_RATE: f32 = 60.;
+/// 金づちが板に当たる時 (秒)。
+const HAMMER_HIT: f32 = 1.1;
+/// くわが土に当たる時 (秒)。
+const HOE_HIT: f32 = 1.4;
+
+/// くわの高さ (0 で土の中、1 でふり上げた所) と、土を手前に引いた割合。
+fn hoeing(t: f32) -> (f32, f32) {
+    let part = |from: f32, to: f32| ((t - from) / (to - from)).clamp(0., 1.);
+    let ease = |k: f32| k * k * (3. - 2. * k);
+    if t < HOE_HIT {
+        // ゆっくり上げ、上で少しためて、一気におろす
+        let fall = part(HOE_HIT - 0.15, HOE_HIT);
+        let high = ease(part(0., 0.95)) + 0.08 * ease(part(0.95, 1.25));
+        (high * (1. - fall * fall), 1. - ease(part(0., 0.6)))
+    } else {
+        // 当たって小さくはね返り、土を手前に引く
+        let back = part(HOE_HIT, HOE_HIT + 0.2) * std::f32::consts::PI;
+        (0.07 * back.sin().max(0.), ease(part(1.75, 2.25)))
+    }
+}
+
+/// 金づちの高さ。0 で板の上、1 でふり上げた所。
+fn hammering(t: f32) -> f32 {
+    let part = |from: f32, to: f32| ((t - from) / (to - from)).clamp(0., 1.);
+    let ease = |k: f32| k * k * (3. - 2. * k);
+    if t < HAMMER_HIT {
+        // ゆっくり上げ、上で少しためて、一気に打つ
+        let fall = part(HAMMER_HIT - 0.1, HAMMER_HIT);
+        let high = ease(part(0., 0.7)) + 0.1 * ease(part(0.7, 0.95));
+        high * (1. - fall * fall)
+    } else {
+        // かたい板なので、くわより高くはね返る
+        let back = part(HAMMER_HIT, HAMMER_HIT + 0.26) * std::f32::consts::PI;
+        0.2 * back.sin().max(0.)
+    }
+}
+
+/// 4 匹がそろわないように、振り始めをずらした時刻。
+fn swing_time(who: Who, seconds: f64) -> f64 {
+    seconds + who as usize as f64 * 0.7
+}
+
 /// 1 周期のコマ数。
 const BEATS: u8 = 24;
 
@@ -48,7 +99,7 @@ pub type Light = [f32; 3];
 
 /// 金づちが、これまでに何度板に当たったか。
 pub fn strikes(who: Who, seconds: f64) -> i64 {
-    ((seconds * 8. + who as usize as f64 * 7. - 14.) / f64::from(BEATS)).floor() as i64
+    ((swing_time(who, seconds) - f64::from(HAMMER_HIT)) / f64::from(HAMMER)).floor() as i64
 }
 
 /// `hex` に光を当てた色。
@@ -119,6 +170,18 @@ impl Pose {
             } else {
                 0
             },
+            swing: {
+                let frame = |every: f32| {
+                    let t = swing_time(v.who, seconds) % f64::from(every);
+                    (t * f64::from(SWING_RATE)) as u8
+                };
+                match action {
+                    Action::Farm => frame(HOE),
+                    Action::Build => frame(HAMMER),
+                    Action::Play(Play::Swing) => frame(RIDE),
+                    _ => 0,
+                }
+            },
             crop: v.harvest.map_or(Crop::default(), |h| h.1),
             bug: v.bug,
             catch: v.catch.map(|catch| {
@@ -148,7 +211,7 @@ impl Pose {
         match self.action {
             Action::Fish => rect(x - 64., y - 176., 304., 252.),
             Action::Nap => rect(x - 64., y - 170., 150., 184.),
-            Action::Play(Play::Swing) => rect(x - 134., y - 204., 268., 222.),
+            Action::Play(Play::Swing) => rect(x - 90., y - 214., 180., 244.),
             Action::Play(Play::Bugs) => rect(x - 112., y - 210., 224., 232.),
             Action::Play(_) | Action::Farm | Action::Build => rect(x - 80., y - 194., 160., 216.),
             _ if self.gear == Gear::Umbrella => rect(x - 78., y - 190., 156., 204.),
@@ -161,7 +224,50 @@ impl Pose {
         (f32::from(self.beat) / f32::from(BEATS) * std::f32::consts::TAU).sin()
     }
 
+    /// ブランコのふれ。1 でいちばん手前、-1 でいちばん奥。
+    fn ride(&self) -> f32 {
+        (f32::from(self.swing) / SWING_RATE / RIDE * std::f32::consts::TAU).sin()
+    }
+
+    /// 重なりの順を決める高さ。ブランコが奥へふれたら、枠の後ろになる。
+    pub fn depth(&self) -> f32 {
+        if self.action == Action::Play(Play::Swing) && self.ride() < 0. {
+            self.y - 3.
+        } else {
+            self.y
+        }
+    }
+
     pub fn draw(&self, p: &mut Painter, light: Light) {
+        if self.action != Action::Play(Play::Swing) {
+            return self.figure(p, light);
+        }
+        // 枠は正面向きなので、手前と奥にふれる。手前ほど大きく、下に見える
+        let c = |hex: u32| color(lit(hex, light), 1.);
+        let (s, k) = (self.ride() * 0.6).sin_cos();
+        let near = s * 160.;
+        let up = (1. - k) * 160.;
+        let size = 1. + near / 520.;
+        let (x, y) = (self.x, self.y + near * 0.2 - up);
+        p.polygon(
+            &ellipse(x, self.y + near * 0.2, 32. * size, 8. * size),
+            color(0x1c2430, 0.2 - up * 0.003),
+        );
+        for dx in [-1., 1.] {
+            let end = (x + dx * 35. * size, y - 14. * size);
+            p.lines(&[(x + dx * 34., self.y - 175.), end], 3.2, c(0xd9c08c));
+        }
+        let seat = [
+            (x - 38. * size, y - 12. * size),
+            (x + 38. * size, y - 12. * size),
+        ];
+        p.lines(&seat, 8. * size, c(0xa8744a));
+        let mut rider = self.clone();
+        (rider.x, rider.y) = (x, y);
+        p.zoom((x, y), size, |p| rider.figure(p, light));
+    }
+
+    fn figure(&self, p: &mut Painter, light: Light) {
         let Look { fur, pale, accent } = look(self.who);
         let c = |hex: u32| color(lit(hex, light), 1.);
         let dark = |hex: u32| color(lit(mix(hex, 0x3a2c28, 0.18), light), 1.);
@@ -189,20 +295,8 @@ impl Pose {
         };
         // 息をするように、ほんの少し伸び縮みする
         let breath = if walk { 0. } else { sway * 1.2 };
-        let (mut x, ground) = (self.x, self.y);
-        let mut y = ground - hop;
-        if self.action == Action::Play(Play::Swing) {
-            // 上の棒からつり下がって、ゆれる
-            let top = (x, y - 172.);
-            let (s, k) = (sway * 0.42).sin_cos();
-            (x, y) = (top.0 + s * 160., top.1 + k * 160.);
-            p.polygon(&ellipse(x, ground, 30., 7.), color(0x1c2430, 0.16));
-            for dx in [-1., 1.] {
-                let end = (x + dx * 33., y - 14.);
-                p.lines(&[(top.0 + dx * 17., top.1), end], 3.2, c(0xd9c08c));
-            }
-            p.lines(&[(x - 36., y - 12.), (x + 36., y - 12.)], 8., c(0xa8744a));
-        }
+        let (x, ground) = (self.x, self.y);
+        let y = ground - hop;
         if self.action == Action::Play(Play::Puddle) {
             p.polygon(&ellipse(x, ground + 2., 54., 14.), c(0x7cb8dc));
             p.polygon(&ellipse(x - 6., ground, 38., 8.), c(0xa4d4ee));
@@ -211,6 +305,19 @@ impl Pose {
             _ if nap => 12.,
             // がっかりして、うなだれる
             Some((Catch::Escaped, i)) => (f32::from(i) * 0.5).min(7.),
+            // くわを上げるとのび上がり、おろすと腰が入る
+            _ if self.action == Action::Farm && self.chore == 1 => {
+                let t = f32::from(self.swing) / SWING_RATE;
+                let rest = ((t - 1.9) / 0.6).clamp(0., 1.);
+                let fall = ((t - HOE_HIT) / 0.05 + 1.).clamp(0., 1.);
+                8. * fall * (1. - rest) - 4. * hoeing(t).0
+            }
+            _ if self.action == Action::Build => {
+                let t = f32::from(self.swing) / SWING_RATE;
+                let rest = ((t - 1.35) / 0.4).clamp(0., 1.);
+                let fall = ((t - HAMMER_HIT) / 0.05 + 1.).clamp(0., 1.);
+                5. * fall * (1. - rest) - 3. * hammering(t)
+            }
             _ => 0.,
         };
         let head = y - 68. - breath + sink;
@@ -428,28 +535,33 @@ impl Pose {
                 hand(p, -side * 24., -24.);
             }
             Action::Farm if self.chore == 1 => {
-                // くわをふり上げて、おろす
-                let up = (sway + 1.) / 2.;
-                let grip = (x + side * 22., y - 34.);
-                let angle = 0.35 + up * 1.25;
-                let tip = (
-                    grip.0 + side * angle.cos() * 40.,
-                    grip.1 - angle.sin() * 40. + 22.,
-                );
-                let back = (
-                    grip.0 - side * angle.cos() * 14.,
-                    grip.1 + angle.sin() * 14. - 4.,
-                );
+                let t = f32::from(self.swing) / SWING_RATE;
+                let (up, pull) = hoeing(t);
+                let grip = (x + side * (25. + 7. * up - 7. * pull), y - 29. - 25. * up);
+                let (s, k) = (-0.32 + up * 1.65).sin_cos();
+                let tip = (grip.0 + side * k * 42., grip.1 - s * 42.);
+                let back = (grip.0 - side * k * 15., grip.1 + s * 15.);
                 p.lines(&[back, tip], 4.5, c(0xa87a4c));
-                let blade = (tip.0 + side * 3., tip.1 + 15.);
+                // 刃は柄に直角
+                let blade = (tip.0 + side * s * 17., tip.1 + k * 17.);
                 p.lines(&[tip, blade], 9., c(0x9aa4b0));
-                if up < 0.25 {
-                    for dx in [-7., 2., 10.] {
-                        p.circle(blade.0 + dx, blade.1 - dx.abs(), 3., c(0x7d5a3c));
+                // 当たったときに土がとび、すぐ落ちる
+                let age = (t - HOE_HIT) / 0.5;
+                if (0. ..1.).contains(&age) {
+                    let ground = (x + side * 62., y);
+                    for (dx, high, r) in [
+                        (-20., 17., 3.),
+                        (-9., 28., 3.6),
+                        (3., 34., 3.),
+                        (13., 24., 3.8),
+                        (23., 14., 2.6),
+                    ] {
+                        let rise = high * 4. * age * (1. - age);
+                        p.circle(ground.0 + dx * (0.3 + age), ground.1 - rise, r, c(0xc9a173));
                     }
                 }
-                hand(p, side * 22., -34.);
-                hand(p, side * 12., -26.);
+                hand(p, grip.0 - x, grip.1 - y);
+                hand(p, back.0 - x, back.1 - y);
             }
             Action::Farm => {
                 // とれた野菜を持ち上げる
@@ -474,9 +586,10 @@ impl Pose {
             }
             Action::Build => {
                 // 金づちで、とんとん
-                let up = (sway * 3. + 1.).clamp(0., 2.) / 2.;
-                let grip = (x + side * 26., y - 32. - up * 10.);
-                let angle = -0.15 + up * 1.35;
+                let t = f32::from(self.swing) / SWING_RATE;
+                let up = hammering(t);
+                let grip = (x + side * (26. + 7. * up), y - 29. - up * 20.);
+                let angle = -0.12 + up * 1.65;
                 let (s, k) = angle.sin_cos();
                 let head = (grip.0 + side * k * 26., grip.1 - s * 26.);
                 p.lines(&[grip, head], 4.5, c(0xa87a4c));
@@ -490,14 +603,14 @@ impl Pose {
                     9.,
                     c(0xd9ab74),
                 );
-                if up == 0. {
+                if (HAMMER_HIT..HAMMER_HIT + 0.18).contains(&t) {
                     for (dx, dy) in [(-9., -10.), (1., -15.), (11., -10.)] {
                         let from = (x + side * 56. + dx * 0.6, y - 18. + dy * 0.4);
                         let to = (x + side * 56. + dx * 1.2, y - 20. + dy);
                         p.lines(&[from, to], 2.4, c(0xf6d258));
                     }
                 }
-                hand(p, side * 25., -31. - up * 10.);
+                hand(p, grip.0 - x - side, grip.1 - y + 1.);
                 hand(p, side * 34., -16.);
             }
             Action::Eat => {
@@ -1499,12 +1612,22 @@ mod tests {
     fn the_hammer_lands_when_it_is_heard() {
         let mut v = world().get(Who::Nami).clone();
         v.action = Action::Build;
-        let down = |seconds| Pose::new(&v, seconds).sway() < -1. / 3.;
+        // 板に当たるコマで、音が鳴る
+        let frame = |seconds| f32::from(Pose::new(&v, seconds).swing) / SWING_RATE;
+        let mut count = 0;
         for i in 1..2000 {
             let (a, b) = (f64::from(i - 1) / 100., f64::from(i) / 100.);
-            let heard = strikes(v.who, a) != strikes(v.who, b);
-            assert_eq!(heard, !down(a) && down(b), "{b}");
+            if strikes(v.who, a) != strikes(v.who, b) {
+                count += 1;
+                assert!((frame(b) - HAMMER_HIT).abs() < 0.03, "{b}");
+            }
         }
+        assert_eq!(count, 10);
+        let speed =
+            |i: i32| hammering((i + 1) as f32 / SWING_RATE) - hammering(i as f32 / SWING_RATE);
+        let rise = (0..60).map(speed).fold(0., f32::max);
+        let fall = (0..66).map(|i| -speed(i)).fold(0., f32::max);
+        assert!(fall > rise * 5., "{fall} {rise}");
     }
 
     #[test]
@@ -1535,6 +1658,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_hoe_rises_slowly_and_falls_fast() {
+        let up = |t: f32| hoeing(t).0;
+        let speed = |i: i32| up((i + 1) as f32 / SWING_RATE) - up(i as f32 / SWING_RATE);
+        let frames = (HOE * SWING_RATE) as i32;
+        let rise = (0..frames).map(speed).fold(0., f32::max);
+        let fall = (0..frames).map(|i| -speed(i)).fold(0., f32::max);
+        assert!(fall > rise * 5., "{fall} {rise}");
+        assert!(up(1.2) > 1. && up(HOE_HIT) < 0.01);
+        // 次の 1 振りへ、なめらかにつながる
+        assert!((hoeing(0.).1 - hoeing(HOE).1).abs() < 0.01);
     }
 
     #[test]

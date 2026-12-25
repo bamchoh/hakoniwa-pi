@@ -222,11 +222,15 @@ pub fn spot(place: Place, who: Who) -> (f32, f32) {
     (x + dx, y + dy)
 }
 
-/// 道に沿った経由点。最後は `to` での立ち位置。
-fn route(from: (f32, f32), to: Place, who: Who) -> Vec<(f32, f32)> {
+/// 畑仕事で立つ位置。道ではなく、畑のうねの間。
+fn plot(who: Who) -> (f32, f32) {
+    [(395., 714.), (470., 749.), (545., 714.), (470., 682.)][who as usize]
+}
+
+/// 道に沿った経由点。最後は `end`。
+fn route(from: (f32, f32), to: Place, end: (f32, f32), who: Who) -> Vec<(f32, f32)> {
     let far = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).hypot(a.1 - b.1);
     let goal = node(to);
-    let end = spot(to, who);
     if far(from, end) < 160. {
         return vec![end];
     }
@@ -868,12 +872,18 @@ impl World {
         let v = self.edit(who);
         (v.plan, v.left, v.place) = (action, left, place);
         (v.catch, v.bug, v.harvest) = (None, None, None);
-        if action == Action::Idle && place == here && v.route.is_empty() {
+        // 畑仕事が終わったら、野菜をふまないように、畑の外へ出る
+        let planted = place == Place::Field && v.pos == plot(who);
+        if action == Action::Idle && place == here && v.route.is_empty() && !planted {
             v.action = Action::Idle;
             return;
         }
         // 途中でやめたときも、道の途中に立ち止まらず最寄りの場所まで行く
-        v.route = route(v.pos, place, who);
+        let end = match action {
+            Action::Farm => plot(who),
+            _ => spot(place, who),
+        };
+        v.route = route(v.pos, place, end, who);
         v.action = Action::Walk;
         if v.route == [v.pos] {
             v.route.clear();
@@ -1025,6 +1035,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn they_farm_in_the_field_and_rest_outside() {
+        let mut w = World::new(at(8.), 3);
+        w.fixed = Some(Weather::Sunny);
+        let mut farmed = HashSet::new();
+        live(&mut w, 8., 10., |w, _| {
+            for v in &w.villagers {
+                match v.action {
+                    Action::Farm => {
+                        farmed.insert(v.who);
+                        assert_eq!(v.pos, plot(v.who));
+                    }
+                    Action::Idle => assert_ne!(v.pos, plot(v.who), "{:?}", v.who),
+                    _ => {}
+                }
+            }
+        });
+        assert!(farmed.len() >= 3, "{farmed:?}");
+    }
+
     /// 1 日の間に、誰がどの遊びをしたか。
     fn plays(weather: Weather, seed: u64) -> HashSet<(Who, Play)> {
         let mut w = World::new(at(8.), seed);
@@ -1052,7 +1082,7 @@ mod tests {
 
     #[test]
     fn a_sunny_day_is_full_of_play() {
-        let seen: HashSet<_> = plays(Weather::Sunny, 2);
+        let seen: HashSet<_> = plays(Weather::Sunny, 3);
         let kinds: HashSet<_> = seen.iter().map(|s| s.1).collect();
         assert_eq!(kinds.len(), 6, "{seen:?}");
         for who in Who::ALL {

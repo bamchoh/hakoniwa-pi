@@ -342,12 +342,12 @@ impl Prop {
                 if !glow {
                     for s in [-1., 1.] {
                         p.lines(
-                            &[(x + s * 17., bar), (x + s * 17., y - 28.)],
+                            &[(x + s * 34., bar), (x + s * 34., y - 15.)],
                             3.,
                             c(0xd9c08c),
                         );
                     }
-                    p.lines(&[(x - 22., y - 27.), (x + 22., y - 27.)], 7., c(0xa8744a));
+                    p.lines(&[(x - 38., y - 13.), (x + 38., y - 13.)], 7., c(0xa8744a));
                 }
             }
             Thing::Castle => {
@@ -1559,7 +1559,7 @@ impl Scene {
             if let Moving::Pose(pose, _) = m
                 && p.visible(pose.bounds())
             {
-                items.push((pose.y, Item::Pose(pose)));
+                items.push((pose.depth(), Item::Pose(pose)));
             }
         }
         items.sort_by(|a, b| a.0.total_cmp(&b.0));

@@ -259,6 +259,17 @@ impl<'a> Painter<'a> {
         path
     }
 
+    /// (x, y) を中心に `k` 倍にして描く。
+    pub fn zoom(&mut self, (x, y): (f32, f32), k: f32, f: impl FnOnce(&mut Painter)) {
+        let saved = (self.s, self.ox, self.oy);
+        let (s, ox, oy) = saved;
+        self.s = s * k;
+        self.ox = ox + x * s * (1. - k);
+        self.oy = oy + y * s * (1. - k);
+        f(self);
+        (self.s, self.ox, self.oy) = saved;
+    }
+
     pub fn clip(&mut self, r: Rect, f: impl FnOnce(&mut Painter)) {
         let saved = self.clip;
         self.clip = saved.intersect(self.pixels(r));
