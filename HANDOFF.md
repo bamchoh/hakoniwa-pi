@@ -34,6 +34,8 @@
 - キーは Pi の `/opt/hakoniwa/claude.key` (利用者 `hakoniwa` だけが読める。暗号化はしていない)。PC では `~/.config/hakoniwa/claude.key`。リポジトリには入れない。
 - 起動中の絵は `examples/splash.rs` で作り、`deploy/splash.tga.gz` に置く (224 色まで)。カーネルが約 1 秒で描くが、約 6.7 秒に画面のドライバーが vc4 に替わると消えるので、`hakoniwa-splash.service` が同じ絵を `/dev/fb0` に描き直し、cage が始まるまで残す。終了中は `hakoniwa-goodbye.service` が、島が閉じた後に `setlogcons 3` でカーネルの文字を見えない tty3 へ移し、`goodbye.tga.gz` の絵を描く。そのため終了中に起きた重大なエラーも画面に出ない。再起動のお知らせ (wall) は島の下の tty1 にも書かれ、島が閉じた一瞬に見えるので、島を始める前に tty1 の文字を黒に黒にしておく。tty1 に何か書いたり、画面を消したりすると絵も消えるので、時計を待つのは画面を持たない `hakoniwa-clock.service` にした。カーネルの `console=` に使える物が 1 つもないと、initramfs が `/dev/console` を開けず kernel panic で止まる (2026-12-25 に実際に止まった。この Pi はシリアルが無効で、`configure-splash` は `console=tty1` を外すだけのため)。だから見えない `console=tty3` を入れる。カーネルの記録は `console=` に関係なく映っている画面に出て絵に重なるので、`loglevel=3` で重大なものだけにする (Raspberry Pi 用のカーネルは、これでも絵を消さない)。起動の文字は画面に出ないので、`journalctl -b` で見る。
 - 起動から 40 秒ほどで映る。時計が合うのを 40 秒まで待つためで、実測では 37 秒後に合った。
+- SD カードのイメージは `scripts/build-image.sh` で作る (手順は README)。Pi の初回起動で `image/firstboot.sh` が導入し、書き込み保護をかける。2026-12-25 に QEMU の仮の Pi 3 で、初回設定が最後まで通り、2 回目の起動で保護が効いて cage が始まる所まで確かめた (GPU がないので島は映らない)。本物の SD カードではまだ試していない。利用者 `hakoniwa` の番号は、前の Pi の USB メモリに書けるように 995 にそろえる。
+
 
 ## 気をつけること
 

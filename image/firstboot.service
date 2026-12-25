@@ -1,0 +1,13 @@
+[Unit]
+Description=hakoniwa first boot setup
+ConditionPathExists=/boot/firmware/hakoniwa/firstboot.sh
+RequiresMountsFor=/boot/firmware
+After=multi-user.target cloud-final.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /boot/firmware/hakoniwa/firstboot.sh
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=multi-user.target
