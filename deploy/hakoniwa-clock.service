@@ -1,0 +1,9 @@
+[Unit]
+Description=wait for the clock before hakoniwa
+# Pi には電池式の時計がないので、時刻が合うのを 40 秒まで待つ。合わなくても始める。
+# hakoniwa-kiosk の中で待つと、起動中の絵が先に消えてしまう
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=-/usr/bin/timeout 40 /bin/sh -c 'until [ -e /run/systemd/timesync/synchronized ]; do sleep 0.5; done'

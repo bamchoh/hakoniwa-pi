@@ -1,6 +1,7 @@
 [Unit]
 Description=hakoniwa kiosk (cage + hakoniwa)
-After=systemd-user-sessions.service getty@tty1.service var-lib-hakoniwa-data.mount
+Wants=hakoniwa-clock.service
+After=hakoniwa-clock.service systemd-user-sessions.service getty@tty1.service var-lib-hakoniwa-data.mount
 Conflicts=getty@tty1.service
 # 何度落ちても再起動をあきらめない
 StartLimitIntervalSec=0
@@ -12,14 +13,12 @@ PAMName=login
 TTYPath=/dev/tty1
 TTYReset=yes
 TTYVHangup=yes
-TTYVTDisallocate=yes
+# 起動中の絵を cage が始まるまで残すため、TTYVTDisallocate は使わない
 StandardInput=tty-fail
 StandardOutput=journal
 StandardError=journal
 UtmpIdentifier=tty1
 UtmpMode=user
-# Pi には電池式の時計がないので、時刻が合うのを 40 秒まで待つ。合わなくても始める
-ExecStartPre=-/usr/bin/timeout 40 /bin/sh -c 'until [ -e /run/systemd/timesync/synchronized ]; do sleep 0.5; done'
 ExecStart=/usr/bin/cage -- /opt/hakoniwa/hakoniwa --llm /opt/hakoniwa/llm --claude /opt/hakoniwa/claude.key --place /opt/hakoniwa/place --news https://news.web.nhk/n-data/conf/na/rss/cat0.xml --podcast https://www.nhk.or.jp/s-media/news/podcast/list/v1/all.xml --data /var/lib/hakoniwa/data --sound auto
 # アプリは cage とは別の組 (logind のセッション) にいる。記憶を書き終わる前に USB メモリが外されないように待つ
 ExecStopPost=-/usr/bin/timeout 10 /bin/sh -c 'while pgrep -x -u hakoniwa hakoniwa >/dev/null; do sleep 0.1; done'

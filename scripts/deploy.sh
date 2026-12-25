@@ -13,7 +13,7 @@ if [[ ! -f $fonts/DejaVuSans.ttf ]]; then
     /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf target/fonts/'
 fi
 ssh "$host" 'mkdir -p ~/hakoniwa/fonts ~/hakoniwa/llm ~/hakoniwa/data'
-scp -q "$app" "$root"/scripts/{pi-run,pi-report,install-kiosk}.sh "$root"/deploy/* "$host:hakoniwa/"
+scp -q "$app" "$root"/scripts/{pi-run,pi-report,install-kiosk,install-splash}.sh "$root"/deploy/* "$host:hakoniwa/"
 scp -q "$fonts"/*.ttf "$host:hakoniwa/fonts/"
 # モデルは大きいので、同じ大きさの物がもうあれば送らない
 model=$(sed -n 's/^model=//p' "$root/scripts/fetch-model.sh")

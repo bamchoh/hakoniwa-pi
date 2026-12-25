@@ -43,7 +43,7 @@ case ${1:-} in
     if [[ -n ${PLACE:-} ]]; then
       install -m 400 -o hakoniwa -g hakoniwa "$PLACE" "$opt/place"
     fi
-    install -m 644 "$dir"/{hakoniwa-kiosk.service,var-lib-hakoniwa-data.mount} "$units/"
+    install -m 644 "$dir"/{hakoniwa-kiosk.service,hakoniwa-clock.service,var-lib-hakoniwa-data.mount} "$units/"
     install -m 644 "$dir/90-hakoniwa.rules" "$rules/"
     # 戻せるように、無効にしたユニットを記録する
     for unit in gpui-kiosk.service raden-kiosk.service; do
@@ -68,7 +68,7 @@ case ${1:-} in
         systemctl enable --now "$unit" || { echo "$unit の自動起動を戻せませんでした" >&2; status=1; }
       done <"$state"
     fi
-    rm -f "$units"/{hakoniwa-kiosk.service,var-lib-hakoniwa-data.mount} "$rules/90-hakoniwa.rules"
+    rm -f "$units"/{hakoniwa-kiosk.service,hakoniwa-clock.service,var-lib-hakoniwa-data.mount} "$rules/90-hakoniwa.rules"
     rm -rf "$opt"
     systemctl daemon-reload
     udevadm control --reload
