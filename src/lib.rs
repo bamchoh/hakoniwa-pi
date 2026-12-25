@@ -13,6 +13,7 @@ pub mod fps;
 pub mod garden;
 pub mod island;
 pub mod llm;
+pub mod log;
 pub mod memory;
 pub mod news;
 pub mod paint;

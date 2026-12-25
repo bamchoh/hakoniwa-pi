@@ -15,6 +15,7 @@ use crate::{
     card::{self, Card},
     chara, chat,
     island::Work,
+    log::Log,
     memory::{DiaryPage, Memory},
     news::News,
     paint::{Painter, Rect},
@@ -78,6 +79,7 @@ pub struct App {
     voice: Voice,
     sky: Option<Sky>,
     news: Option<News>,
+    log: Log,
     /// 音のボタンを出すか。
     audible: bool,
     speaker: Option<Speaker>,
@@ -127,6 +129,7 @@ impl App {
                     .ok()
             }),
             news: options.news.map(News::start),
+            log: Log::default(),
             audible: options.sound.is_some(),
             speaker: None,
             heard: Heard::default(),
@@ -149,6 +152,7 @@ impl App {
         {
             log::warn!("cannot read {}: {error}", dir.display());
         }
+        app.log.recall(&app.memory, clock.day);
         app.remember_friends();
         app.scene.label = app.label(clock);
         app.scene.muted = app.audible.then_some(app.memory.muted);
@@ -294,10 +298,12 @@ impl App {
         self.now = now;
         if !events.is_empty() {
             events.iter().for_each(|e| self.memory.record(e));
+            events.iter().for_each(|e| self.log.add(e));
             events.iter().for_each(|e| self.cheer_or_sigh(e));
             self.point_at_guest(&events);
             self.remember_friends();
         }
+        self.scene.log = self.log.notes(clock.day);
         // 大きなできごとは、電源が切れても消えないように、すぐに残す
         if events
             .iter()
@@ -466,6 +472,7 @@ impl App {
                 self.world.island = island;
             }
             self.on_disk = found;
+            self.log.recall(&self.memory, self.world.clock.day);
             self.remember_friends();
         }
         Ok(())

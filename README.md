@@ -65,6 +65,8 @@ lsblk -o NAME,SIZE,TRAN,MODEL    # USB メモリの名前を必ず確かめる
 sudo mkfs.ext4 -L HAKONIWA -E root_owner=$(id -u hakoniwa):$(id -g hakoniwa) /dev/sdX1
 ```
 
+左の「今日のできごと」には、だれが何をしたかが新しい順に出る。
+
 右上のボタンか `m` キーで音を消せる。次に始めたときも、そのまま。
 
 | 引数 | 意味 |

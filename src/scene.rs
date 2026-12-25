@@ -45,6 +45,69 @@ impl Strip {
     }
 }
 
+/// 今日のできごとの枠。左の海の、クジラの出る所より上。
+const LOG: Rect = rect(12., 152., 230., 664.);
+
+/// できごと 1 つ。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    pub time: String,
+    pub who: Vec<Who>,
+    pub lines: Vec<String>,
+}
+
+impl Note {
+    fn height(&self) -> f32 {
+        36. + self.lines.len() as f32 * 26.
+    }
+
+    fn names(&self) -> String {
+        if self.who.len() == Who::ALL.len() {
+            return "みんな".into();
+        }
+        let names: Vec<_> = self.who.iter().map(|w| w.name()).collect();
+        names.join("・")
+    }
+}
+
+fn draw_log(p: &mut Painter, notes: &[Note]) {
+    // 入る分だけ、新しい順に出す
+    let mut bottom = LOG.y + 48.;
+    let fits = |note: &&Note| {
+        bottom += note.height();
+        bottom <= LOG.y + LOG.h
+    };
+    let notes: Vec<_> = notes.iter().take_while(fits).collect();
+    let height = 48. + notes.iter().map(|n| n.height()).sum::<f32>();
+    p.rect(
+        rect(LOG.x, LOG.y, LOG.w, height),
+        22.,
+        color(0x20405a, 0.42),
+    );
+    let (white, soft) = (color(0xffffff, 1.), color(0xd8e8f4, 1.));
+    let x = LOG.x + 14.;
+    let mut y = LOG.y + 12.;
+    p.text(x, y, 18., Face::Bold, Align::Left, white, "今日のできごと");
+    y += 34.;
+    for note in notes {
+        let hex = match note.who[..] {
+            [Who::Mochi] => 0xd9a06a,
+            [Who::Sora] => 0x9ad4f8,
+            [Who::Tsumugi] => 0xffa24a,
+            [Who::Nami] => 0xffe27a,
+            _ => 0xffffff,
+        };
+        p.pills(&[rect(x, y + 3., 4., note.height() - 14.)], color(hex, 1.));
+        let head = format!("{} {}", note.time, note.names());
+        p.text(x + 12., y, 16., Face::Regular, Align::Left, soft, &head);
+        for (i, line) in note.lines.iter().enumerate() {
+            let y = y + 23. + i as f32 * 26.;
+            p.text(x + 12., y, 19., Face::Regular, Align::Left, white, line);
+        }
+        y += note.height();
+    }
+}
+
 /// 島の輪郭。
 const ISLAND: [(f32, f32); 14] = [
     (250., 420.),
@@ -669,6 +732,7 @@ enum Moving {
     /// あしたの天気。
     Forecast(Weather, String, bool),
     News(Strip),
+    Log(Vec<Note>),
     /// 音のボタン。真なら消している。
     Sound(bool),
     /// クジラ。`t` は来てからの秒数。
@@ -734,6 +798,7 @@ impl Moving {
             Moving::Clock(..) => rect(24., 20., 760., 64.),
             Moving::Forecast(..) => rect(24., 84., 760., 56.),
             Moving::News(_) => NEWS,
+            Moving::Log(_) => LOG,
             Moving::Sound(_) => SOUND,
             Moving::Whale { x, .. } => rect(x - 130., SEA - 160., 260., 184.),
             Moving::Dolphin { x, y, .. } => around(*x, *y, 44., 44.),
@@ -913,6 +978,7 @@ impl Moving {
                 );
             }
             Moving::News(strip) => strip.draw(p),
+            Moving::Log(notes) => draw_log(p, notes),
             Moving::Sound(muted) => {
                 let (x, y) = (SOUND.x + SOUND.w / 2., SOUND.y + SOUND.h / 2.);
                 let ink = color(0xffffff, if *muted { 0.65 } else { 1. });
@@ -995,6 +1061,8 @@ pub struct Scene {
     pub forecast: Option<(Weather, String)>,
     /// 下の端に流すニュース。
     pub news: Option<Strip>,
+    /// 左に出す、今日のできごと。新しい順。
+    pub log: Vec<Note>,
     /// 音を消しているか。`None` なら、ボタンを出さない。
     pub muted: Option<bool>,
 }
@@ -1011,6 +1079,7 @@ impl Default for Scene {
             label: String::new(),
             forecast: None,
             news: None,
+            log: vec![],
             muted: None,
         }
     }
@@ -1531,6 +1600,9 @@ impl Scene {
         list.extend(ahead.map(|(weather, text)| Moving::Forecast(weather, text, night)));
         list.extend(self.muted.map(Moving::Sound));
         list.extend(self.news.clone().map(Moving::News));
+        if !self.log.is_empty() {
+            list.push(Moving::Log(self.log.clone()));
+        }
         let bubbles = world.villagers.iter();
         let mut bubbles: Vec<_> = bubbles
             .filter_map(|v| Some(Bubbles::new(v, seconds)?.above(&dressed(v))))
@@ -1841,6 +1913,29 @@ mod tests {
         s.forecast = None;
         partial.draw(&mut s, &w, 0., false);
         assert!(partial.0.data() == plain.0.data());
+    }
+
+    #[test]
+    fn the_log_changes_cleanly() {
+        let w = world(12., Weather::Snow);
+        let (mut s, mut partial) = (Scene::default(), Canvas::new());
+        partial.draw(&mut s, &w, 0., true);
+        let note = |lines: usize| Note {
+            time: "12:34".into(),
+            who: Who::ALL[..3].to_vec(),
+            lines: vec!["草むらでてんとうむしを".into(); lines],
+        };
+        for count in [1, 14, 3, 0] {
+            s.log = (0..count).map(|i| note(1 + i % 2)).collect();
+            partial.draw(&mut s, &w, 0., false);
+            let mut whole = Canvas::new();
+            let mut fresh = Scene {
+                log: s.log.clone(),
+                ..Scene::default()
+            };
+            whole.draw(&mut fresh, &w, 0., true);
+            assert!(partial.0.data() == whole.0.data(), "{count}");
+        }
     }
 
     #[test]
