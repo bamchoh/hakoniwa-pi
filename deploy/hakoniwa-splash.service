@@ -1,0 +1,10 @@
+[Unit]
+Description=draw the hakoniwa splash again after the display driver changes
+After=console-setup.service
+
+[Service]
+Type=oneshot
+ExecStart=-/usr/local/lib/hakoniwa/draw-splash.sh /usr/local/lib/hakoniwa/splash.raw
+
+[Install]
+WantedBy=multi-user.target
