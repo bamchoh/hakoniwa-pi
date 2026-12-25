@@ -1,6 +1,6 @@
 //! 本当のニュースの見出し。RSS を読み、画面の下に流す。
 //!
-//! 見出しは外から来た文なので、描くか読み上げるだけにする。住人にも言語モデルにも渡さない。
+//! 見出しは外から来た文なので、描くだけにする。住人にも言語モデルにも渡さない。
 use std::{
     collections::VecDeque,
     sync::mpsc::{Receiver, channel},
@@ -23,36 +23,27 @@ const STALE: f64 = 3. * 3600.;
 const MOST: usize = 12;
 /// 見出しの長さの上限 (文字)。
 const LONG: usize = 60;
-/// くわしい文の長さの上限 (文字)。
-const DETAIL: usize = 400;
 /// 1 秒に進む点の数。
 const SPEED: f64 = 60.;
 /// 見出しの間。
 const GAP: f32 = 110.;
 
-/// 見出しと、くわしい文。
-#[derive(Clone, Debug, PartialEq)]
-pub struct Story {
-    pub title: String,
-    pub detail: String,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Headlines {
     pub from: String,
-    pub stories: Vec<Story>,
+    pub lines: Vec<String>,
 }
 
 /// 1 行にして、長すぎる分を切る。
-fn tidy(text: &str, long: usize) -> Option<String> {
+fn tidy(text: &str) -> Option<String> {
     let odd = |c: char| {
         c.is_control()
             || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
     };
     let text: String = text.chars().map(|c| if odd(c) { ' ' } else { c }).collect();
     let mut line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.chars().count() > long {
-        line = line.chars().take(long - 1).collect::<String>() + "…";
+    if line.chars().count() > LONG {
+        line = line.chars().take(LONG - 1).collect::<String>() + "…";
     }
     (!line.is_empty()).then_some(line)
 }
@@ -60,24 +51,20 @@ fn tidy(text: &str, long: usize) -> Option<String> {
 fn read(rss: &str) -> Option<Headlines> {
     let tree = roxmltree::Document::parse(rss).ok()?;
     let channel = tree.descendants().find(|n| n.has_tag_name("channel"))?;
-    let part = |node: roxmltree::Node, name: &str, long: usize| {
-        let part = node.children().find(|n| n.has_tag_name(name))?;
-        tidy(part.text()?, long)
+    let title = |node: roxmltree::Node| {
+        let title = node.children().find(|n| n.has_tag_name("title"))?;
+        tidy(title.text()?)
     };
     let items = channel.children().filter(|n| n.has_tag_name("item"));
-    let mut stories: Vec<Story> = vec![];
-    for item in items {
-        let Some(title) = part(item, "title", LONG) else {
-            continue;
-        };
-        if stories.iter().all(|s| s.title != title) {
-            let detail = part(item, "description", DETAIL).unwrap_or_default();
-            stories.push(Story { title, detail });
+    let mut lines: Vec<String> = vec![];
+    for line in items.filter_map(title) {
+        if !lines.contains(&line) {
+            lines.push(line);
         }
     }
-    stories.truncate(MOST);
-    let from = part(channel, "title", LONG).unwrap_or_else(|| "ニュース".into());
-    (!stories.is_empty()).then_some(Headlines { from, stories })
+    lines.truncate(MOST);
+    let from = title(channel).unwrap_or_else(|| "ニュース".into());
+    (!lines.is_empty()).then_some(Headlines { from, lines })
 }
 
 /// 見出しが取るおよその幅。描かずに決められるように、広めに見積もる。
@@ -108,7 +95,7 @@ impl News {
                 let reply = fetch(&url);
                 let wait = match reply.and_then(|text| read(&text).ok_or("odd reply".into())) {
                     Ok(headlines) => {
-                        log::info!("news {} from {}", headlines.stories.len(), headlines.from);
+                        log::info!("news {} from {}", headlines.lines.len(), headlines.from);
                         if tell.send(headlines).is_err() {
                             return;
                         }
@@ -135,16 +122,10 @@ impl News {
         }
     }
 
-    /// 今の見出し。古くなっていれば空。
-    pub fn stories(&self, now: f64) -> &[Story] {
-        let fresh = self.latest.as_ref().filter(|(_, at)| now - at <= STALE);
-        fresh.map_or(&[], |(headlines, _)| &headlines.stories)
-    }
-
     /// `now` 秒に見える見出し。新しい見出しは、流れているものの後に続ける。
     pub fn strip(&mut self, now: f64) -> Option<Strip> {
         if let Some(headlines) = self.news.try_iter().last() {
-            if self.latest.as_ref().map(|l| &l.0.stories) != Some(&headlines.stories) {
+            if self.latest.as_ref().map(|l| &l.0.lines) != Some(&headlines.lines) {
                 self.next = 0;
             }
             self.from.clone_from(&headlines.from);
@@ -161,9 +142,7 @@ impl News {
         if let Some((headlines, _)) = fresh
             && room
         {
-            let line = headlines.stories[self.next % headlines.stories.len()]
-                .title
-                .clone();
+            let line = headlines.lines[self.next % headlines.lines.len()].clone();
             self.next += 1;
             self.flowing.push_back((line, now));
         }
@@ -179,31 +158,13 @@ impl News {
 }
 
 #[cfg(test)]
-impl News {
-    /// もう見出しが届いているニュース。
-    pub fn told(stories: Vec<Story>) -> Self {
-        let mut news = Self::with(channel().1);
-        let from = "しま新聞".into();
-        news.latest = Some((Headlines { from, stories }, 0.));
-        news
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
     fn headlines(lines: &[&str]) -> Headlines {
         Headlines {
             from: "しま新聞".into(),
-            stories: lines.iter().map(|l| story(l, "")).collect(),
-        }
-    }
-
-    fn story(title: &str, detail: &str) -> Story {
-        Story {
-            title: title.into(),
-            detail: detail.into(),
+            lines: lines.iter().map(|l| l.to_string()).collect(),
         }
     }
 
@@ -214,8 +175,7 @@ mod tests {
             <item><title><![CDATA[雨の\n あと]]></title></item>\
             <item><title> </title></item><item><link>y</link></item>\
             <item><title>雨の あと</title></item></channel></rss>";
-        let mut expected = headlines(&["りんご & みかん", "雨の あと"]);
-        expected.stories[0].detail = "x".into();
+        let expected = headlines(&["りんご & みかん", "雨の あと"]);
         assert_eq!(read(rss), Some(expected));
         for bad in [
             "",
@@ -228,10 +188,10 @@ mod tests {
 
     #[test]
     fn long_or_odd_headlines_are_tidied() {
-        let long = tidy(&"あ".repeat(500), LONG).unwrap();
+        let long = tidy(&"あ".repeat(500)).unwrap();
         assert_eq!(long.chars().count(), LONG);
         assert!(long.ends_with('…'));
-        assert_eq!(tidy("a\u{202e}b\tc\u{0}", LONG), Some("a b c".into()));
+        assert_eq!(tidy("a\u{202e}b\tc\u{0}"), Some("a b c".into()));
     }
 
     #[test]
@@ -264,7 +224,6 @@ mod tests {
         let mut news = News::with(news);
         tell.send(headlines(&["きのう"])).unwrap();
         news.strip(0.);
-        assert_eq!(news.stories(1.), [story("きのう", "")]);
         tell.send(headlines(&["きょう"])).unwrap();
         let strip = news.strip(10.).unwrap();
         let lines: Vec<_> = strip.lines.iter().map(|l| l.1.as_str()).collect();
@@ -273,6 +232,5 @@ mod tests {
         assert!(news.strip(10. + STALE).is_some());
         news.strip(11. + STALE);
         assert_eq!(news.strip(100. + STALE), None);
-        assert_eq!(news.stories(100. + STALE), []);
     }
 }

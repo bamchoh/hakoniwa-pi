@@ -17,7 +17,7 @@ const SCREEN: Rect = rect(0., 0., 1920., 1080.);
 /// 音を消すボタン。
 pub const SOUND: Rect = rect(1846., 4., 54., 54.);
 
-/// 読み上げのボタン。
+/// ニュースの番組のボタン。
 pub const READ: Rect = rect(1784., 4., 54., 54.);
 
 /// ニュースの帯。
@@ -738,7 +738,7 @@ enum Moving {
     Log(Vec<Note>),
     /// 音のボタン。真なら消している。
     Sound(bool),
-    /// 読み上げのボタン。真なら読んでいる。
+    /// ニュースの番組のボタン。真なら流している。
     Read(bool),
     /// クジラ。`t` は来てからの秒数。
     Whale {
@@ -1093,7 +1093,7 @@ pub struct Scene {
     pub log: Vec<Note>,
     /// 音を消しているか。`None` なら、ボタンを出さない。
     pub muted: Option<bool>,
-    /// ニュースを読んでいるか。`None` なら、ボタンを出さない。
+    /// ニュースの番組を流しているか。`None` なら、ボタンを出さない。
     pub reading: Option<bool>,
 }
 

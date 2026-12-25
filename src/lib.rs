@@ -18,7 +18,7 @@ pub mod memory;
 pub mod news;
 pub mod paint;
 pub mod play;
-pub mod reader;
+pub mod radio;
 pub mod scene;
 pub mod season;
 pub mod shell;

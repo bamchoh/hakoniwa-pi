@@ -28,7 +28,6 @@ scripts/dev.sh cargo build && scripts/preview.sh hakoniwa --time 14.5   # 窓を
 scripts/dev.sh cargo run --example sheet target/sheet.png               # 住人のしぐさの一覧
 
 scripts/fetch-model.sh                                                  # 言語モデル (約 890MB) を取得
-scripts/fetch-voice.sh                                                  # ニュースの読み上げ (約 45MB) を取得
 scripts/dev.sh cargo build --release --target aarch64-unknown-linux-gnu
 scripts/deploy.sh pi@raspberrypi
 ```
@@ -68,7 +67,7 @@ sudo mkfs.ext4 -L HAKONIWA -E root_owner=$(id -u hakoniwa):$(id -g hakoniwa) /de
 
 左の「今日のできごと」には、だれが何をしたかが新しい順に出る。
 
-右上の新聞のボタンか `n` キーで、今のニュースをすべて読み上げる。もう一度押すと止まる。
+右上の新聞のボタンか `n` キーで、一番新しいニュースの番組を流す。もう一度押すと止まる。
 
 右上のスピーカーのボタンか `m` キーで音を消せる。次に始めたときも、そのまま。
 
@@ -78,7 +77,7 @@ sudo mkfs.ext4 -L HAKONIWA -E root_owner=$(id -u hakoniwa):$(id -g hakoniwa) /de
 | `--claude FILE` | Claude API のキーを書いたファイル。なければネットにはつながない |
 | `--place FILE` | 「緯度 経度」を書いたファイル。15 分ごとに、その場所の本当の天気と気温に合わせ、あしたの予報も左上に出す。なければ島だけの天気 |
 | `--news URL` | ニュースの RSS のアドレス。15 分ごとに読み、本物のニュースの見出しを画面の下に流す。なければ流さない |
-| `--voice DIR` | 読み上げのプログラムと声のフォルダ。`--news` と `--sound` があるとき、6 時から 21 時まで 1 時間に 1 度、新しいニュースを 3 つまで、説明つきで読む。なければ読まない |
+| `--podcast URL` | ニュースのポッドキャスト。`--sound` があるとき、6 時から 21 時まで、新しい回が出たら 1 時間に 1 度まで流す。6 分より長い回は、ボタンを押したときだけ流す |
 | `--sound DEVICE` | 音を出す先 (ALSA の名前)。`auto` なら、つながっている HDMI の画面。なければ音もボタンもない |
 | `--visit birds\|whale\|dolphins` | いつもそのお客さんを呼ぶ (見本用) |
 | `--data DIR` | 記憶 (`memory.json`) を残すフォルダ。先に作っておく。なければ、終わると忘れる |
@@ -102,10 +101,10 @@ sudo mkfs.ext4 -L HAKONIWA -E root_owner=$(id -u hakoniwa):$(id -g hakoniwa) /de
 - 実行: [llama.cpp](https://github.com/ggml-org/llama.cpp) b13691 (MIT)
 - 天気: [Open-Meteo](https://open-meteo.com/) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)、非商用は無料)。場所は約 10km の細かさに丸めて送る
 - ニュース: 自動起動の設定では [NHK](https://news.web.nhk/newsweb/) の主要ニュースの RSS。見出しと配信元の名前だけを出す。見出しは配信元のもので、このリポジトリには含めない。別の RSS に変えるときは `deploy/hakoniwa-kiosk.service` の `--news` を書きかえ、その RSS の利用条件に従う
-- 読み上げ: [Open JTalk](https://open-jtalk.sourceforge.net/) (修正 BSD) と [NAIST Japanese Dictionary](https://osdn.net/projects/naist-jdic/) (BSD)。声は [MMDAgent](https://www.mmdagent.jp/) の HTS Voice "Mei" ([CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)、Copyright 2009-2018 Nagoya Institute of Technology)。速さだけを変えて使う
+- ニュースの番組: 自動起動の設定では [NHK ラジオニュースのポッドキャスト](https://www.nhk.or.jp/radionews/)。番組は手を加えずにそのまま流し、保存も再配信もしない。このリポジトリには含めない。MP3 の読み取りは [Symphonia](https://github.com/pdeljanov/Symphonia) (MPL-2.0)
 - 描画: [raden](https://github.com/shiguredo/raden)。文字: BIZ UDPゴシック (OFL)
 
-モデルと声は `scripts/fetch-model.sh` と `scripts/fetch-voice.sh` が取得し、このリポジトリには含めない。
+どちらも `scripts/fetch-model.sh` が取得し、このリポジトリには含めない。
 
 ## Pi 4 での実測
 

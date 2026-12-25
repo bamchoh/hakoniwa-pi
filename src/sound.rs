@@ -30,9 +30,6 @@ pub enum Cue {
     News,
 }
 
-/// 読み上げの声を大きくする倍率。
-const SPEECH: f32 = 2.6;
-
 /// 音楽と、まわりの音を決めるもの。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mood {
@@ -298,11 +295,11 @@ pub struct Mixer {
     chirp: f32,
     echo: [Vec<f32>; 2],
     at: usize,
-    /// 読み上げの声。始まりの音が鳴る間 (`lead` 秒) は待つ。
+    /// ニュースの番組の声。始まりの音が鳴る間 (`lead` 秒) は待つ。
     speech: VecDeque<f32>,
     talking: bool,
     lead: f32,
-    /// ほかの音の大きさ。読み上げの間は小さくする。
+    /// ほかの音の大きさ。番組の間は消す。
     duck: f32,
 }
 
@@ -334,7 +331,7 @@ impl Mixer {
         }
     }
 
-    /// 読み上げの声を足す。`active` は、まだ続くか。
+    /// 番組の声を足す。`active` は、まだ続くか。
     pub fn talk(&mut self, active: bool, pcm: &[i16]) {
         if !pcm.is_empty() && !self.talking {
             self.talking = true;
@@ -342,7 +339,7 @@ impl Mixer {
             self.play(Cue::News);
         }
         self.speech
-            .extend(pcm.iter().map(|v| f32::from(*v) / 32768. * SPEECH));
+            .extend(pcm.iter().map(|v| f32::from(*v) / 32768.));
         if !active && self.speech.is_empty() {
             self.talking = false;
         }
@@ -353,7 +350,7 @@ impl Mixer {
         self.speech.len() < frames
     }
 
-    /// 読み上げを途中で止める。
+    /// 番組を途中で止める。
     pub fn quiet(&mut self) {
         self.speech.clear();
         self.talking = false;
@@ -655,7 +652,7 @@ impl Mixer {
             self.volume += (goal - self.volume) * STEP / 0.05;
             let [left, right] = self.sample();
             let duck = if self.talking && self.lead <= 0. {
-                0.22
+                0.
             } else {
                 1.
             };
@@ -909,7 +906,7 @@ mod tests {
     }
 
     #[test]
-    fn the_voice_is_clear_over_the_music() {
+    fn the_program_takes_the_place_of_the_music() {
         let word: Vec<i16> = (0..RATE * 4)
             .map(|i| ((i as f32 * 0.05).sin() * 6000.) as i16)
             .collect();

@@ -13,7 +13,7 @@ use std::{
 };
 
 use crate::{
-    reader::Speech,
+    radio::Speech,
     sound::{Cue, Mixer, Mood, RATE},
 };
 

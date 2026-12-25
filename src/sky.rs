@@ -155,18 +155,32 @@ fn ask((latitude, longitude): (f64, f64)) -> Result<Now, String> {
 
 /// ネットから文を 1 つ取ってくる。
 pub(crate) fn fetch(url: &str) -> Result<String, String> {
+    let data = download(url, PATIENCE, 8_000_000)?;
+    String::from_utf8(data).map_err(|e| e.to_string())
+}
+
+/// ネットから `most` バイトまでのデータを取ってくる。
+pub(crate) fn download(url: &str, patience: Duration, most: usize) -> Result<Vec<u8>, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
     // 場所の入った URL をログに残さない
-    runtime
+    let data = runtime
         .block_on(async {
-            let client = reqwest::Client::builder().timeout(PATIENCE).build()?;
-            let reply = client.get(url).send().await?.error_for_status()?;
-            reply.text().await
+            let client = reqwest::Client::builder().timeout(patience).build()?;
+            let mut reply = client.get(url).send().await?.error_for_status()?;
+            let mut data = vec![];
+            while let Some(part) = reply.chunk().await? {
+                data.extend_from_slice(&part);
+                if data.len() > most {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(data))
         })
-        .map_err(|e: reqwest::Error| e.without_url().to_string())
+        .map_err(|e: reqwest::Error| e.without_url().to_string())?;
+    data.ok_or_else(|| "too large".into())
 }
 
 #[cfg(test)]
