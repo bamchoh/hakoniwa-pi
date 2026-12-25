@@ -11,6 +11,8 @@ Environment=TRIES=1 "WAITS=0 0.2"
 # カーネルの最後の記録 (Restarting system など) は loglevel では消えないので、見えない画面 tty3 に出す
 ExecStop=-/usr/bin/setlogcons 3
 ExecStop=-/usr/local/lib/hakoniwa/draw-splash.sh /usr/local/lib/hakoniwa/goodbye.raw
+# 片付けはすぐ終わるので、絵を読めるだけ待つ
+ExecStop=-/bin/sleep 2
 TimeoutStopSec=5
 
 [Install]

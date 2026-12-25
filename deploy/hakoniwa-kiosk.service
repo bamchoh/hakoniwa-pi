@@ -19,7 +19,9 @@ StandardOutput=journal
 StandardError=journal
 UtmpIdentifier=tty1
 UtmpMode=user
-ExecStart=/usr/bin/cage -- /opt/hakoniwa/hakoniwa --llm /opt/hakoniwa/llm --claude /opt/hakoniwa/claude.key --place /opt/hakoniwa/place --news https://news.web.nhk/n-data/conf/na/rss/cat0.xml --podcast https://www.nhk.or.jp/s-media/news/podcast/list/v1/all.xml --data /var/lib/hakoniwa/data --sound auto
+# 再起動のお知らせ (wall) は島の下の tty1 にも書かれ、島が閉じた一瞬に見える。黒に黒で書かせて隠す。
+# 起動中の絵が消えるので、ここで画面は消さない
+ExecStart=/bin/sh -c 'printf "\\033[30;40m\\033[8]" >&0; exec "$$@"' sh /usr/bin/cage -- /opt/hakoniwa/hakoniwa --llm /opt/hakoniwa/llm --claude /opt/hakoniwa/claude.key --place /opt/hakoniwa/place --news https://news.web.nhk/n-data/conf/na/rss/cat0.xml --podcast https://www.nhk.or.jp/s-media/news/podcast/list/v1/all.xml --data /var/lib/hakoniwa/data --sound auto
 # アプリは cage とは別の組 (logind のセッション) にいる。記憶を書き終わる前に USB メモリが外されないように待つ
 ExecStopPost=-/usr/bin/timeout 10 /bin/sh -c 'while pgrep -x -u hakoniwa hakoniwa >/dev/null; do sleep 0.1; done'
 Restart=always

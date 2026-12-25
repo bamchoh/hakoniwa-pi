@@ -34,7 +34,7 @@ for at in 0 192960 1036800 1500000 2073599; do
   check "描き直す絵の色 $at" "$(od -An -tu2 -j $((at * 2)) -N2 $lib/splash.raw | tr -d ' ')" "$(pixel $at)"
 done
 check "終了用の絵は起動用と違う" "$(stat -c %s $lib/goodbye.raw) $(cmp -s $lib/splash.raw $lib/goodbye.raw && echo same)" "$((1920 * 1080 * 2)) "
-check "島が閉じた後に終了用の絵を描く" "$(grep -E "^(Before|ExecStop)=" /etc/systemd/system/hakoniwa-goodbye.service)" $'Before=hakoniwa-kiosk.service\nExecStop=-/usr/bin/setlogcons 3\nExecStop=-/usr/local/lib/hakoniwa/draw-splash.sh /usr/local/lib/hakoniwa/goodbye.raw'
+check "島が閉じた後に終了用の絵を描く" "$(grep -E "^(Before|ExecStop)=" /etc/systemd/system/hakoniwa-goodbye.service)" $'Before=hakoniwa-kiosk.service\nExecStop=-/usr/bin/setlogcons 3\nExecStop=-/usr/local/lib/hakoniwa/draw-splash.sh /usr/local/lib/hakoniwa/goodbye.raw\nExecStop=-/bin/sleep 2'
 check "終了用も有効にする" "$(grep -c "^enable --now hakoniwa-goodbye.service" "$LOG.systemctl")" 1
 check "起動のたびに描き直す" "$(grep "^enable hako" "$LOG.systemctl") $(ls /etc/systemd/system/hakoniwa-splash.service)" "enable hakoniwa-splash.service /etc/systemd/system/hakoniwa-splash.service"
 mkdir "$work/fb"; screen() { echo "$1" >"$work/fb/name"; echo "$2" >"$work/fb/virtual_size"; echo 16 >"$work/fb/bits_per_pixel"; echo 3840 >"$work/fb/stride"; : >"$work/screen"; }
