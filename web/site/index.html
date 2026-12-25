@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>はこにわ</title>
+<meta name="claude:search" content="小さな島でくま、うさぎ、ねこ、ペンギンの4匹がのんびり暮らすのを眺めるページ。日本時間に合わせて動き、だれが開いても同じ島の同じ瞬間が見える。動物を選ぶと追いかけて、気分、今日のできごと、仲の良さ、日記を読める。Hakoniwa, a cozy shared island life simulation, virtual aquarium.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=BIZ+UDPGothic:wght@400;700&display=swap">
+<style>
+:root{--ink:#4f403a;--soft:#806f66;--paper:#fffaf0;--line:#eadfce;--leaf:#dcecd2;--rose:#ef9a9a;--glass:rgb(24 58 84/.62)}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:#4fabcd;color:var(--ink);font:16px/1.55 "BIZ UDPGothic","Hiragino Maru Gothic ProN","Noto Sans JP",sans-serif;overflow:hidden;overscroll-behavior:none;-webkit-user-select:none;user-select:none}
+button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:pointer;touch-action:manipulation}
+:focus-visible{outline:3px solid #ffd85a;outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+#sea{position:fixed;inset:0;width:100%;height:100%;touch-action:none;cursor:grab;display:block}
+#sea:active{cursor:grabbing}
+#wait{position:fixed;inset:0;display:grid;place-content:center;justify-items:center;gap:14px;color:#fff;background:linear-gradient(#5fbcd6,#3f9cc4);transition:opacity .6s;text-align:center;padding:24px}
+#wait h1{margin:0;font-size:44px;line-height:1.1}
+#wait p{margin:0}
+#wait progress{width:200px;height:10px;appearance:none;border:0;border-radius:5px;overflow:hidden;background:rgb(255 255 255/.3)}
+#wait progress::-webkit-progress-bar{background:rgb(255 255 255/.3)}
+#wait progress::-webkit-progress-value{background:#fff}
+#wait progress::-moz-progress-bar{background:#fff}
+#wait.gone{opacity:0;pointer-events:none}
+</style>
+<canvas id="sea" role="img" aria-label="小さな島で暮らす4匹の動物"></canvas>
+
+<style>
+#top{position:fixed;top:12px;left:12px;right:12px;display:flex;gap:8px;align-items:flex-start;pointer-events:none}
+#top>*{pointer-events:auto}
+.pill{background:var(--glass);color:#fff;border-radius:22px;min-height:44px;padding:8px 16px;display:flex;flex-wrap:wrap;column-gap:10px;align-items:center;line-height:1.35}
+#time{font-weight:700;font-size:18px;font-variant-numeric:tabular-nums}
+#sky,#here{font-size:14px}
+#here::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#a6e88f;margin-right:6px}
+#here[hidden]{display:none}
+.gap{flex:1}
+.round{width:44px;height:44px;flex:none;border-radius:50%;background:var(--glass);color:#fff;display:grid;place-items:center}
+.round:hover{background:rgb(24 58 84/.8)}
+.round svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#sound .on,#sound[aria-pressed=true] .off{display:none}
+#sound[aria-pressed=true] .on{display:block}
+</style>
+<div id="top">
+  <div class="pill"><span id="time"></span><span id="sky"></span><span id="here" hidden></span></div>
+  <span class="gap"></span>
+  <button class="round" id="whole" aria-label="島ぜんたいを見る" title="島ぜんたいを見る"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+  <button class="round" id="sound" aria-label="音" aria-pressed="false" title="音"><svg viewBox="0 0 24 24"><path d="M4 10v4h4l5 4V6L8 10z" fill="currentColor"/><path class="on" d="M16.5 9a4.5 4.5 0 0 1 0 6M19 6.5a8 8 0 0 1 0 11"/><path class="off" d="m17 10 4 4m0-4-4 4"/></svg></button>
+</div>
+
+<style>
+#lives{position:fixed;left:0;right:0;bottom:12px;display:flex;justify-content:center;gap:8px;padding:0 12px;pointer-events:none}
+#lives button{pointer-events:auto;flex:0 1 200px;display:flex;align-items:center;gap:8px;text-align:left;background:var(--paper);border-radius:20px;padding:5px 12px 5px 5px;box-shadow:0 3px 0 rgb(24 58 84/.28)}
+#lives button[aria-pressed=true]{background:#ffe9a8}
+#lives canvas{width:46px;height:46px;border-radius:15px;background:var(--leaf);flex:none}
+#lives b{display:block;font-size:15px;line-height:1.3}
+#lives span span{display:block;font-size:13px;line-height:1.3;color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#lives button[aria-pressed=true] span span{color:#6b5a3c}
+@media(max-width:620px){#lives{gap:6px;padding:0 8px}#lives button{flex:1 1 0;flex-direction:column;gap:2px;padding:6px 4px;text-align:center}#lives button>span{width:100%}}
+</style>
+<nav id="lives" aria-label="島のみんな"></nav>
+
+<style>
+#card{position:fixed;right:12px;top:68px;bottom:88px;width:330px;background:var(--paper);border-radius:26px;box-shadow:0 4px 0 rgb(24 58 84/.28);display:flex;flex-direction:column;overflow:hidden}
+#card[hidden]{display:none}
+#card header{display:flex;align-items:center;gap:14px;padding:16px 16px 12px}
+#card header canvas{width:84px;height:84px;border-radius:22px;background:var(--leaf);flex:none}
+#card h2{margin:0;font-size:28px;line-height:1.2}
+#card header p{margin:2px 0 0;font-size:14px;line-height:1.4}
+#card header p+p{color:var(--soft)}
+#shut{margin-left:auto;align-self:flex-start;width:44px;height:44px;margin-top:-8px;margin-right:-8px;border-radius:50%;font-size:24px;line-height:1}
+#more{overflow-y:auto;padding:0 20px 20px;overscroll-behavior:contain;-webkit-user-select:text;user-select:text}
+#card h3{font-size:16px;margin:16px 0 6px}
+#card ul,#card dl{margin:0;padding:0;list-style:none}
+#events li{display:flex;gap:10px;font-size:14px;padding:3px 0}
+#events time{flex:none;width:3.1em;color:var(--soft);font-variant-numeric:tabular-nums}
+.bond{display:grid;grid-template-columns:4em 1fr;align-items:center;gap:10px;font-size:14px;padding:3px 0}
+.bond i{height:10px;border-radius:5px;background:var(--line);overflow:hidden}
+.bond i::before{content:"";display:block;height:100%;width:var(--v);background:var(--rose);border-radius:5px}
+#diary dt{font-size:13px;color:var(--soft);margin-top:8px}
+#diary dd{margin:0;font-size:15px}
+.none{font-size:14px;color:var(--soft);margin:0}
+@media(max-width:620px){#card{left:8px;right:8px;width:auto;top:auto;bottom:112px;height:42vh}#card header{padding-bottom:6px}#card header canvas{width:64px;height:64px}}
+</style>
+<section id="card" aria-live="off" hidden>
+  <header><canvas width="200" height="200"></canvas><div><h2></h2><p id="doing"></p><p id="mood"></p></div><button id="shut" aria-label="閉じる">×</button></header>
+  <div id="more">
+    <h3>今日のできごと</h3><ul id="events"></ul>
+    <h3>なかよし</h3><div id="bonds"></div>
+    <h3>日記</h3><dl id="diary"></dl>
+  </div>
+</section>
+
+<div id="wait"><h1>はこにわ</h1><p id="say">島をさがしています</p><progress max="1" value="0" aria-label="読み込み"></progress></div>
+
+<script type="module">
+const $ = id => document.getElementById(id);
+const DAY = 864000, SHIFT = 6 * 36000, FIRST = '2026-12', LAST = '2029-12';
+const ask = new URLSearchParams(location.search).get('at'); // 確かめるときだけ使う: ?at=2027-08-10T20:00
+const skew = ask ? Date.parse(ask + ':00+09:00') - Date.now() : 0;
+const now = () => (Date.now() + skew) / 100;
+const dec = new TextDecoder(), enc = new TextEncoder();
+const sea = $('sea'), view = sea.getContext('2d', { alpha: false });
+const font = (size, face) => `${face == 1 ? 700 : 400} ${size}px "BIZ UDPGothic","Hiragino Maru Gothic ProN","Noto Sans JP",sans-serif`;
+let w, still = matchMedia('(prefers-reduced-motion:reduce)').matches;
+
+/* ---- 絵: Rust が並べた命令を Canvas に描く。番号は paint.rs の op と揃える ---- */
+const colors = new Map();
+const css = c => {
+  let s = colors.get(c);
+  if (!s) {
+    if (colors.size > 4000) colors.clear();
+    colors.set(c, s = `rgba(${c >>> 16 & 255},${c >>> 8 & 255},${c & 255},${(c >>> 24) / 255})`);
+  }
+  return s;
+};
+const baked = new Map();
+let bakeScale = 1;
+function paint(target, count) {
+  const at = w.ops() >>> 2, U = new Uint32Array(w.memory.buffer), F = new Float32Array(w.memory.buffer);
+  const T = new Uint8Array(w.memory.buffer, w.texts());
+  let c = target, i = at;
+  const end = at + count;
+  const path = n => { c.beginPath(); c.moveTo(F[i], F[i + 1]); for (let k = 1; k < n; k++) c.lineTo(F[i + k * 2], F[i + k * 2 + 1]); i += n * 2; };
+  while (i < end) switch (U[i++]) {
+    case 1: {
+      c.fillStyle = css(U[i]);
+      const [x, y, a, b, r] = F.subarray(i + 1, i + 6); i += 6;
+      if (r > 0) { c.beginPath(); c.roundRect(x, y, a, b, Math.min(r, a / 2, b / 2)); c.fill(); } else c.fillRect(x, y, a, b);
+      break;
+    }
+    case 2: { c.fillStyle = css(U[i++]); path(U[i++]); c.fill(); break; }
+    case 3: {
+      c.fillStyle = css(U[i++]); let n = U[i++]; c.beginPath();
+      for (; n--; i += 4) c.roundRect(F[i], F[i + 1], F[i + 2], F[i + 3], Math.min(F[i + 2], F[i + 3]) / 2);
+      c.fill(); break;
+    }
+    case 4: { c.fillStyle = css(U[i]); c.beginPath(); c.arc(F[i + 1], F[i + 2], F[i + 3], 0, 7); c.fill(); i += 4; break; }
+    case 5: {
+      c.strokeStyle = css(U[i]); c.lineCap = 'round'; c.lineWidth = F[i + 4];
+      c.beginPath(); c.arc(F[i + 1], F[i + 2], F[i + 3], F[i + 5], F[i + 6]); c.stroke(); i += 7; break;
+    }
+    case 6: { c.strokeStyle = css(U[i++]); c.lineCap = 'butt'; c.lineWidth = F[i++]; path(U[i++]); c.stroke(); break; }
+    case 7: {
+      c.fillStyle = css(U[i]); c.font = font(F[i + 6], U[i + 1]); c.textBaseline = 'middle';
+      c.fillText(dec.decode(T.subarray(U[i + 2], U[i + 2] + U[i + 3])), F[i + 4], F[i + 5]); i += 7; break;
+    }
+    case 8: {
+      const [x, y, a, b] = F.subarray(i + 2, i + 6), g = c.createLinearGradient(0, y, 0, y + b);
+      g.addColorStop(0, css(U[i])); g.addColorStop(1, css(U[i + 1])); c.fillStyle = g; c.fillRect(x, y, a, b); i += 6; break;
+    }
+    case 9: {
+      const id = U[i++], [x, y, a, b] = F.subarray(i, i + 4); i += 4;
+      const old = baked.get(id), canvas = old ? old.canvas : document.createElement('canvas');
+      canvas.width = Math.ceil(a * bakeScale); canvas.height = Math.ceil(b * bakeScale);
+      baked.set(id, { canvas, x, y, a: canvas.width / bakeScale, b: canvas.height / bakeScale });
+      c = canvas.getContext('2d'); c.lineJoin = 'round';
+      c.setTransform(bakeScale, 0, 0, bakeScale, -x * bakeScale, -y * bakeScale); break;
+    }
+    case 10: c = target; break;
+    case 11: { const l = baked.get(U[i++]); c.drawImage(l.canvas, l.x, l.y, l.a, l.b); break; }
+    case 12: { const l = baked.get(U[i]); if (l) l.canvas.width = 0; baked.delete(U[i++]); break; }
+    case 13: {
+      const v = U[i], [x, y, r, far] = F.subarray(i + 1, i + 5); i += 5;
+      const g = c.createRadialGradient(x, y, 0, x, y, far), a = (v >>> 24) / 255 * .7, s = r / far;
+      const at = (p, k) => g.addColorStop(p, `rgba(${v >>> 16 & 255},${v >>> 8 & 255},${v & 255},${a * k})`);
+      at(0, 1); at(s, 1); for (const k of [.25, .5, .75, 1]) at(Math.min(1, s + (1 - s) * k), (1 - k) ** 2);
+      c.fillStyle = g; c.fillRect(x - far, y - far, far * 2, far * 2); break;
+    }
+    case 14: {
+      c.strokeStyle = css(U[i]); c.lineWidth = F[i + 6]; c.beginPath();
+      c.roundRect(F[i + 1], F[i + 2], F[i + 3], F[i + 4], F[i + 5]); c.stroke(); i += 7; break;
+    }
+    case 15: { const x = F[i], y = F[i + 1], k = F[i + 2]; i += 3; c.save(); c.translate(x, y); c.scale(k, k); c.translate(-x, -y); break; }
+    case 16: c.restore(); break;
+    default: throw new Error('unknown drawing op');
+  }
+}
+
+/* ---- カメラ ---- */
+const cam = { x: 960, y: 560, z: 1 }, aim = { x: 960, y: 560, z: 1 };
+let W = 1, H = 1, dpr = 1, follow = -1, touched = false, info, rebake = 0;
+const least = () => Math.min(W / 1920, H / 1080) * .98, most = () => Math.max(2.4, least());
+const home = () => {
+  // 縦長なら高さいっぱい、横長なら島がおさまる大きさ
+  aim.z = W / H < 1 ? H / 1080 : Math.max(least(), Math.min(W / 1600, H / 960));
+  aim.x = W / H < 1 ? 900 : 970; aim.y = 565;
+};
+const hold = () => {
+  aim.z = Math.min(most(), Math.max(least(), aim.z));
+  const x = Math.max(0, 960 - W / 2 / aim.z), y = Math.max(0, 540 - H / 2 / aim.z);
+  if (follow < 0) {
+    aim.x = Math.min(960 + x, Math.max(960 - x, aim.x));
+    aim.y = Math.min(540 + y, Math.max(540 - y, aim.y));
+  }
+};
+function size() {
+  W = innerWidth; H = innerHeight; dpr = Math.min(3, devicePixelRatio || 1);
+  sea.width = Math.round(W * dpr); sea.height = Math.round(H * dpr);
+  if (!touched && follow < 0) home();
+  hold(); Object.assign(cam, aim); rebake = 0;
+}
+const point = (x, y) => [(x - W / 2) / cam.z + cam.x, (y - H / 2) / cam.z + cam.y];
+function zoom(k, x, y) {
+  const [a, b] = point(x, y);
+  aim.z = cam.z * k; hold();
+  if (follow < 0) { aim.x = a - (x - W / 2) / aim.z; aim.y = b - (y - H / 2) / aim.z; }
+  hold(); Object.assign(cam, aim); touched = true;
+}
+const fingers = new Map();
+let moved = 0;
+sea.addEventListener('pointerdown', e => { sea.setPointerCapture(e.pointerId); if (!fingers.size) moved = 0; fingers.set(e.pointerId, [e.clientX, e.clientY]); });
+sea.addEventListener('pointermove', e => {
+  const old = fingers.get(e.pointerId);
+  if (!old) return;
+  const dx = e.clientX - old[0], dy = e.clientY - old[1];
+  if (fingers.size == 1) {
+    moved += Math.hypot(dx, dy);
+    if (moved > 8) { follow = -1; touched = true; aim.x = cam.x - dx / cam.z; aim.y = cam.y - dy / cam.z; aim.z = cam.z; hold(); Object.assign(cam, aim); }
+  } else {
+    moved = 99;
+    const other = [...fingers].find(f => f[0] != e.pointerId)[1];
+    const gap = p => Math.hypot(p[0] - other[0], p[1] - other[1]);
+    zoom(gap([e.clientX, e.clientY]) / Math.max(1, gap(old)), (e.clientX + other[0]) / 2, (e.clientY + other[1]) / 2);
+  }
+  fingers.set(e.pointerId, [e.clientX, e.clientY]);
+});
+const lift = e => {
+  if (!fingers.delete(e.pointerId) || e.type != 'pointerup' || moved > 8 || !w) return;
+  const who = w.hit(...point(e.clientX, e.clientY));
+  if (who >= 0) open(who); else if (picked >= 0) shut();
+};
+sea.addEventListener('pointerup', lift); sea.addEventListener('pointercancel', lift);
+sea.addEventListener('wheel', e => { e.preventDefault(); zoom(Math.exp(-e.deltaY * (e.ctrlKey ? .01 : .0015)), e.clientX, e.clientY); }, { passive: false });
+$('whole').onclick = () => { shut(); touched = false; aim.z = least(); aim.x = 960; aim.y = 540; hold(); };
+addEventListener('resize', size);
+
+/* ---- 住人のカード ---- */
+let picked = -1, shown = '';
+const names = ['もち', 'そら', 'つむぎ', 'なみ'];
+$('lives').innerHTML = names.map(n => `<button aria-pressed="false"><canvas width="138" height="138"></canvas><span><b>${n}</b><span></span></span></button>`).join('');
+const chips = [...$('lives').children];
+chips.forEach((b, i) => b.onclick = () => picked == i ? shut() : open(i));
+function open(who) {
+  picked = follow = who; aim.z = Math.max(aim.z, Math.min(1.5, Math.max(H / 760, 1)));
+  shown = ''; $('card').hidden = false; $('more').scrollTop = 0; tell();
+}
+function shut() { if (picked < 0) return; picked = follow = -1; $('card').hidden = true; touched = false; home(); hold(); tell(); }
+$('shut').onclick = shut;
+addEventListener('keydown', e => { if (e.key == 'Escape') shut(); });
+const face = (canvas, who) => {
+  const c = canvas.getContext('2d'), s = canvas.width / 140;
+  c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, canvas.width, canvas.height); c.lineJoin = 'round';
+  c.setTransform(s, 0, 0, s, -30 * s, -40 * s); paint(c, w.portrait(who));
+};
+const put = (tag, text, more) => Object.assign(document.createElement(tag), { textContent: text }, more);
+const clock = h => { const m = Math.floor(h * 60 + .01); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`; };
+const word = n => dec.decode(new Uint8Array(w.memory.buffer, w.text(), n));
+let shot = 0;
+function tell() {
+  if (!w) return;
+  const s = info = JSON.parse(word(w.status()));
+  $('time').textContent = `${s.month}月${s.date}日(${'日月火水木金土'[s.weekday]}) ${clock(s.hour)}`;
+  $('sky').textContent = [s.weather, s.festival, s.guest && `${s.guest}が来ています`].filter(Boolean).join('・');
+  const faces = shot++ % 20 == 0;
+  s.lives.forEach((v, i) => {
+    chips[i].setAttribute('aria-pressed', picked == i);
+    chips[i].querySelector('span span').textContent = v.doing;
+    if (faces) face(chips[i].firstChild, i);
+  });
+  if (picked < 0) return;
+  const v = s.lives[picked], key = JSON.stringify([picked, v.doing, v.mood, v.events, v.bonds, v.diary]);
+  if (key == shown) return;
+  shown = key;
+  face($('card').querySelector('canvas'), picked);
+  $('card').querySelector('h2').textContent = v.name;
+  $('doing').textContent = v.doing; $('mood').textContent = v.mood;
+  $('events').replaceChildren(...v.events.length ? v.events.toReversed().map(([h, t]) => { const li = put('li', ''); li.append(put('time', clock(h)), put('span', t)); return li; }) : [put('li', 'まだ寝ています。', { className: 'none' })]);
+  $('bonds').replaceChildren(...v.bonds.map(([n, k]) => { const d = put('div', '', { className: 'bond' }), i = put('i', ''); i.style.setProperty('--v', k + '%'); d.append(put('span', n), i); return d; }));
+  $('diary').replaceChildren(...v.diary.length ? v.diary.flatMap(([d, t]) => [put('dt', d), put('dd', t)]) : [put('dd', '夜になったら書くみたい。')]);
+}
+
+/* ---- 音 ---- */
+let audio, until = 0;
+const RATE = 32000;
+function hum() {
+  if (!audio || audio.state != 'running') return;
+  if (until < audio.currentTime) until = audio.currentTime + .05;
+  // 絵と音がずれないように、先に作る分は少なくする
+  while (until < audio.currentTime + (document.hidden ? 1.2 : .16)) {
+    const n = 1600, at = w.sound(n) >>> 1, pcm = new Int16Array(w.memory.buffer).subarray(at, at + n * 2);
+    const b = audio.createBuffer(2, n, RATE), l = b.getChannelData(0), r = b.getChannelData(1);
+    for (let i = 0; i < n; i++) { l[i] = pcm[i * 2] / 32768; r[i] = pcm[i * 2 + 1] / 32768; }
+    const s = audio.createBufferSource(); s.buffer = b; s.connect(audio.destination); s.start(until); until += n / RATE;
+  }
+}
+$('sound').onclick = async () => {
+  const on = $('sound').getAttribute('aria-pressed') != 'true';
+  try {
+    audio ??= new (window.AudioContext || webkitAudioContext)();
+    await (on ? audio.resume() : audio.suspend());
+    $('sound').setAttribute('aria-pressed', on);
+  } catch { $('sound').setAttribute('aria-pressed', false); }
+};
+setInterval(() => w && hum(), 40);
+
+/* ---- 島を始めて、今まで進める ---- */
+const month = day => new Date(day * 864e5).toISOString().slice(0, 7);
+async function load() {
+  const bar = document.querySelector('#wait progress');
+  const today = Math.floor((now() + SHIFT) / DAY), m = month(today);
+  const file = m < FIRST ? FIRST : m > LAST ? LAST : m;
+  const get = async url => { const r = await fetch(url); if (!r.ok) throw new Error(url); return r; };
+  const env = { measure: (s, f, p, n) => { view.font = font(s, f); return view.measureText(dec.decode(new Uint8Array(w.memory.buffer, p, n))).width; } };
+  const [mod, days] = await Promise.all([
+    get('hakoniwa.wasm').then(r => r.arrayBuffer()).then(b => WebAssembly.instantiate(b, { env })),
+    get(`days/${file}.json`).then(r => r.json()),
+    Promise.race([Promise.all([document.fonts.load('24px "BIZ UDPGothic"', '島のあ'), document.fonts.load('700 24px "BIZ UDPGothic"', '島')]).catch(() => { }), new Promise(r => setTimeout(r, 2500))]),
+  ]);
+  w = mod.instance.exports;
+  // その日の朝 3 時の控え。なければ、いちばん近い前の日から
+  const day = Math.max(...Object.keys(days).map(Number).filter(d => d <= today), Number(Object.keys(days)[0]));
+  const data = enc.encode(JSON.stringify(days[day]));
+  const at = w.input(data.length); // メモリが伸びることがあるので、先に呼ぶ
+  new Uint8Array(w.memory.buffer, at, data.length).set(data);
+  w.start(day);
+  $('say').textContent = 'みんなをおこしています';
+  let left = Infinity, all;
+  while (left > 0) {
+    left = w.advance(Math.floor(now()), 30000);
+    all ??= left + 30000; bar.value = 1 - left / all;
+    await new Promise(r => setTimeout(r));
+  }
+}
+let last = 0, told = 0;
+function frame(t) {
+  requestAnimationFrame(frame);
+  if (t - last < 15) return;
+  const dt = Math.min(.1, (t - last) / 1000); last = t;
+  const n = now(), left = w.advance(Math.floor(n), 20000);
+  if (left > 0) return; // 長く閉じていたあとは、追いつくまで待つ
+  if (t - told > 500) { told = t; tell(); }
+  if (follow >= 0 && info) {
+    const v = info.lives[follow], phone = W <= 620;
+    aim.x = v.x + (phone ? 0 : 170 / aim.z); aim.y = v.y - 50 + (phone ? H * .2 / aim.z : 0);
+  }
+  const k = still ? 1 : 1 - Math.exp(-dt * 5);
+  for (const p in cam) cam[p] += (aim[p] - cam[p]) * k;
+  // 大きさが落ち着いたら、描き置きをきれいに作り直す
+  const want = Math.min(2.2, Math.max(.5, cam.z * dpr));
+  if (Math.abs(want / bakeScale - 1) > .04) { rebake += dt; if (rebake > .3 || rebake == dt && !baked.size) { bakeScale = want; w.rescale(); rebake = 0; } } else rebake = 0;
+  const count = w.draw(n % 1), s = cam.z * dpr, ox = sea.width / 2 - cam.x * s, oy = sea.height / 2 - cam.y * s;
+  view.setTransform(1, 0, 0, 1, 0, 0);
+  if (ox > 0 || oy > 0 || ox + 1920 * s < sea.width || oy + 1080 * s < sea.height) {
+    const g = view.createLinearGradient(0, oy, 0, oy + 1080 * s), hex = c => '#' + c.toString(16).padStart(6, '0');
+    g.addColorStop(0, hex(info.sea[0])); g.addColorStop(1, hex(info.sea[1])); view.fillStyle = g; view.fillRect(0, 0, sea.width, sea.height);
+  }
+  view.setTransform(s, 0, 0, s, ox, oy); view.lineJoin = 'round';
+  paint(view, count);
+}
+size();
+load().then(() => { tell(); requestAnimationFrame(frame); $('wait').className = 'gone'; setTimeout(() => $('wait').remove(), 800); })
+  .catch(e => { console.error(e); $('say').textContent = '島が見つかりませんでした。もう一度開いてみてください。'; });
+
+/* ---- 今いっしょに見ている人の数 ---- */
+(async () => {
+  const room = await window.claude?.use?.('room').catch(() => null);
+  room?.onPeers(({ peers }) => {
+    const n = peers.filter(p => p.kind == 'viewer').length;
+    $('here').hidden = n < 2; $('here').textContent = `${n}人で見ています`;
+  }, () => { $('here').hidden = true; });
+})();
+</script>
+</body>
+</html>

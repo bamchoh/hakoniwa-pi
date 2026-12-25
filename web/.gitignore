@@ -1,0 +1,7 @@
+target/
+/hakoniwa.wasm
+# build.sh が ../src から写すもの
+/src/*.rs
+!/src/app.rs
+!/src/lib.rs
+!/src/paint.rs
