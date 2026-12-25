@@ -17,8 +17,9 @@ use crate::{
     island::Work,
     log::Log,
     memory::{DiaryPage, Memory},
-    news::News,
+    news::{News, Story},
     paint::{Painter, Rect},
+    reader::{Reader, Speech},
     scene::{self, Scene},
     season::{date, festival, season},
     shell::{Input, Screen},
@@ -55,6 +56,8 @@ pub struct Options {
     pub place: Option<PathBuf>,
     /// ニュースの RSS のアドレス。
     pub news: Option<String>,
+    /// 読み上げのプログラムと声のあるフォルダ。
+    pub voice: Option<PathBuf>,
     /// 音を出す先。`auto` なら画面。`none` ならボタンだけ出す。
     pub sound: Option<String>,
     /// いつもこのお客さんを呼ぶ (見本用)。
@@ -79,6 +82,7 @@ pub struct App {
     voice: Voice,
     sky: Option<Sky>,
     news: Option<News>,
+    reader: Option<Reader>,
     log: Log,
     /// 音のボタンを出すか。
     audible: bool,
@@ -110,6 +114,12 @@ impl App {
             time.as_secs()
         };
         let seed = options.seed.unwrap_or_else(clock_seed);
+        let speech = Speech::default();
+        // 音もニュースもなければ、読み上げもない
+        let reader = options
+            .voice
+            .filter(|_| options.news.is_some() && options.sound.is_some())
+            .map(|dir| Reader::start(dir, speech.clone()));
         let mut world = World::new(clock, seed);
         if let Some(weather) = options.weather {
             world.fixed = Some(weather);
@@ -129,6 +139,7 @@ impl App {
                     .ok()
             }),
             news: options.news.map(News::start),
+            reader,
             log: Log::default(),
             audible: options.sound.is_some(),
             speaker: None,
@@ -159,7 +170,7 @@ impl App {
         app.speaker = options
             .sound
             .filter(|device| device != "none")
-            .map(|device| Speaker::start(device, app.mood()));
+            .map(|device| Speaker::start(device, app.mood(), speech));
         app
     }
 
@@ -208,6 +219,8 @@ impl App {
     pub fn click(&mut self, x: f32, y: f32) {
         if self.audible && scene::SOUND.contains(x, y) {
             self.mute();
+        } else if self.scene.reading.is_some() && scene::READ.contains(x, y) {
+            self.read_aloud();
         } else {
             self.clicks.push((x, y));
         }
@@ -216,7 +229,23 @@ impl App {
     /// 音を消すか、戻す。次に始めたときも同じにする。
     fn mute(&mut self) {
         self.memory.muted = !self.memory.muted;
+        if self.memory.muted
+            && let Some(reader) = &mut self.reader
+        {
+            reader.stop();
+        }
         self.saved = f64::MIN;
+    }
+
+    fn stories(news: &Option<News>, now: f64) -> &[Story] {
+        news.as_ref().map_or(&[], |news| news.stories(now))
+    }
+
+    /// 今のニュースを読む。読んでいれば止める。
+    fn read_aloud(&mut self) {
+        if let Some(reader) = &mut self.reader {
+            reader.press(Self::stories(&self.news, self.now));
+        }
     }
 
     fn mood(&self) -> Mood {
@@ -294,6 +323,12 @@ impl App {
         let tomorrow = real.and_then(|r| r.tomorrow(date(clock.day)));
         self.scene.forecast = tomorrow.map(|day| (day.weather, forecast(day)));
         self.scene.news = self.news.as_mut().and_then(|news| news.strip(now));
+        if let Some(reader) = &mut self.reader {
+            let stories = Self::stories(&self.news, now);
+            reader.tick(clock, self.memory.muted, stories);
+            let ready = !stories.is_empty() || reader.reading();
+            self.scene.reading = ready.then(|| reader.reading());
+        }
         let events = self.world.step((now - self.now) as f32, clock);
         self.now = now;
         if !events.is_empty() {
@@ -547,6 +582,7 @@ impl Screen for App {
         match input {
             Input::Click(x, y) => self.click(x, y),
             Input::Key(key) if key == "m" => self.mute(),
+            Input::Key(key) if key == "n" => self.read_aloud(),
             Input::Key(key) => return key != "escape",
             Input::Move(..) => {}
         }
@@ -648,6 +684,43 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         // 音のない版には、ボタンもない
         assert_eq!(app(12.).scene.muted, None);
+    }
+
+    #[test]
+    fn the_news_button_reads_and_stops() {
+        let with = |sound: Option<&str>| {
+            let options = Options {
+                hour: Some(12.),
+                news: Some("http://127.0.0.1:9/".into()),
+                voice: Some("/no/such/place".into()),
+                sound: sound.map(String::from),
+                ..Options::default()
+            };
+            App::new(options, at(12.))
+        };
+        let mut a = with(Some("none"));
+        a.tick(0.1, at(12.));
+        // 見出しが届くまで、ボタンはない
+        assert_eq!(a.scene.reading, None);
+        let (title, detail) = ("あ".into(), String::new());
+        a.news = Some(News::told(vec![Story { title, detail }]));
+        a.tick(0.2, at(12.));
+        assert_eq!(a.scene.reading, Some(false));
+        let speech = Speech::default();
+        // 声のプログラムを待たずに、押したことだけを見る
+        a.reader = Some(Reader::silent(speech.clone()));
+        let r = scene::READ;
+        a.click(r.x + r.w / 2., r.y + r.h / 2.);
+        a.tick(0.3, at(12.));
+        assert_eq!(a.scene.reading, Some(true));
+        a.input(Input::Key("n".into()));
+        a.tick(0.4, at(12.));
+        assert_eq!(a.scene.reading, Some(false));
+        // 音を消すと、読むのもやめる
+        a.input(Input::Key("n".into()));
+        a.input(Input::Key("m".into()));
+        assert!(!speech.active());
+        assert!(with(None).reader.is_none());
     }
 
     #[test]

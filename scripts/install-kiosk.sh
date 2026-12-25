@@ -36,6 +36,13 @@ case ${1:-} in
     chmod 755 "$opt/llm.new/llama-server"
     rm -rf "$opt/llm"
     mv "$opt/llm.new" "$opt/llm"
+    rm -rf "$opt/voice.new"
+    cp -r "$dir/voice" "$opt/voice.new"
+    chown -R root:root "$opt/voice.new"
+    chmod -R u=rwX,go=rX "$opt/voice.new"
+    chmod 755 "$opt/voice.new/open_jtalk"
+    rm -rf "$opt/voice"
+    mv "$opt/voice.new" "$opt/voice"
     if [[ -n ${CLAUDE_KEY:-} ]]; then
       install -m 400 -o hakoniwa -g hakoniwa "$CLAUDE_KEY" "$opt/claude.key"
     fi

@@ -12,7 +12,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::sound::{Cue, Mixer, Mood, RATE};
+use crate::{
+    reader::Speech,
+    sound::{Cue, Mixer, Mood, RATE},
+};
 
 /// 鳴らせなかったとき、次に試すまでの時間。
 const RETRY: Duration = Duration::from_secs(15);
@@ -26,11 +29,11 @@ pub struct Speaker {
 
 impl Speaker {
     /// `device` は ALSA の名前。`auto` なら、つながっている HDMI の画面。
-    pub fn start(device: String, mood: Mood) -> Self {
+    pub fn start(device: String, mood: Mood, speech: Speech) -> Self {
         let (cues, inbox) = sync_channel(32);
         let shared = Arc::new(Mutex::new(mood));
         let mood = shared.clone();
-        thread::spawn(move || run(&device, &shared, &inbox));
+        thread::spawn(move || run(&device, &shared, &inbox, &speech));
         Self { cues, mood }
     }
 
@@ -44,7 +47,7 @@ impl Speaker {
     }
 }
 
-fn run(device: &str, mood: &Mutex<Mood>, inbox: &Receiver<(Instant, Cue)>) {
+fn run(device: &str, mood: &Mutex<Mood>, inbox: &Receiver<(Instant, Cue)>, speech: &Speech) {
     let mut mixer = Mixer::new(
         std::time::UNIX_EPOCH
             .elapsed()
@@ -61,7 +64,7 @@ fn run(device: &str, mood: &Mutex<Mood>, inbox: &Receiver<(Instant, Cue)>) {
             if first {
                 log::info!("sound {name}");
             }
-            let result = feed(&mut child, &mut mixer, mood, inbox);
+            let result = feed(&mut child, &mut mixer, mood, inbox, speech);
             let _ = child.kill();
             let _ = child.wait();
             result
@@ -97,6 +100,7 @@ fn feed(
     mixer: &mut Mixer,
     mood: &Mutex<Mood>,
     inbox: &Receiver<(Instant, Cue)>,
+    speech: &Speech,
 ) -> std::io::Result<()> {
     let mut pipe = child.stdin.take().expect("piped");
     let (mut samples, mut bytes) = (vec![], vec![]);
@@ -112,7 +116,15 @@ fn feed(
         }
         samples.clear();
         bytes.clear();
-        mixer.render(RATE as usize / 25, &mut samples);
+        let frames = RATE as usize / 25;
+        // 声は少しずつ渡す。止めたときに、すぐ止まるように
+        if mixer.hungry(frames) {
+            mixer.talk(speech.active(), &speech.take(frames));
+        }
+        if !speech.active() && !mixer.hungry(1) {
+            mixer.quiet();
+        }
+        mixer.render(frames, &mut samples);
         bytes.extend(samples.iter().flat_map(|v| v.to_le_bytes()));
         pipe.write_all(&bytes)?;
     }
@@ -157,7 +169,7 @@ mod tests {
 
     #[test]
     fn no_sound_device_does_not_stop_anything() {
-        let speaker = Speaker::start("no-such-device".into(), Mood::default());
+        let speaker = Speaker::start("no-such-device".into(), Mood::default(), Speech::default());
         for _ in 0..100 {
             speaker.play(Cue::Click);
         }

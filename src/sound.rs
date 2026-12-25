@@ -1,5 +1,5 @@
 //! 音楽と効果音。録音は使わず、すべて計算で作る。
-use std::f32::consts::TAU;
+use std::{collections::VecDeque, f32::consts::TAU};
 
 use crate::{
     season::{Festival, Season},
@@ -26,7 +26,12 @@ pub enum Cue {
     Hammer,
     Visit(Visit),
     Click,
+    /// ニュースの始まり。
+    News,
 }
+
+/// 読み上げの声を大きくする倍率。
+const SPEECH: f32 = 2.6;
 
 /// 音楽と、まわりの音を決めるもの。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -293,6 +298,12 @@ pub struct Mixer {
     chirp: f32,
     echo: [Vec<f32>; 2],
     at: usize,
+    /// 読み上げの声。始まりの音が鳴る間 (`lead` 秒) は待つ。
+    speech: VecDeque<f32>,
+    talking: bool,
+    lead: f32,
+    /// ほかの音の大きさ。読み上げの間は小さくする。
+    duck: f32,
 }
 
 impl Mixer {
@@ -316,7 +327,36 @@ impl Mixer {
             chirp: 3.,
             echo: [echo(0.27), echo(0.36)],
             at: 0,
+            speech: VecDeque::new(),
+            talking: false,
+            lead: 0.,
+            duck: 1.,
         }
+    }
+
+    /// 読み上げの声を足す。`active` は、まだ続くか。
+    pub fn talk(&mut self, active: bool, pcm: &[i16]) {
+        if !pcm.is_empty() && !self.talking {
+            self.talking = true;
+            self.lead = 1.6;
+            self.play(Cue::News);
+        }
+        self.speech
+            .extend(pcm.iter().map(|v| f32::from(*v) / 32768. * SPEECH));
+        if !active && self.speech.is_empty() {
+            self.talking = false;
+        }
+    }
+
+    /// 声の残りが `frames` 個より少ないか。
+    pub fn hungry(&self, frames: usize) -> bool {
+        self.speech.len() < frames
+    }
+
+    /// 読み上げを途中で止める。
+    pub fn quiet(&mut self) {
+        self.speech.clear();
+        self.talking = false;
     }
 
     pub fn set(&mut self, mood: Mood) {
@@ -345,6 +385,7 @@ impl Mixer {
             list.iter().map(bell).collect()
         };
         match cue {
+            Cue::News => rise(&[(0., 79), (0.22, 76), (0.44, 84)], 0.6, 0.2),
             Cue::Found => vec![
                 Note {
                     to: 900.,
@@ -602,7 +643,7 @@ impl Mixer {
     /// 左右 1 つずつの標本を、`frames` 組足す。
     pub fn render(&mut self, frames: usize, out: &mut Vec<i16>) {
         for _ in 0..frames {
-            if self.mood.muted && self.volume < 0.001 {
+            if self.mood.muted && self.volume < 0.001 && !self.talking {
                 // 消している間は、何も計算しない
                 self.volume = 0.;
                 self.voices.clear();
@@ -613,8 +654,20 @@ impl Mixer {
             let goal = if self.mood.muted { 0. } else { 1. };
             self.volume += (goal - self.volume) * STEP / 0.05;
             let [left, right] = self.sample();
+            let duck = if self.talking && self.lead <= 0. {
+                0.22
+            } else {
+                1.
+            };
+            self.duck += (duck - self.duck) * STEP / 0.3;
+            let voice = if self.lead > 0. {
+                self.lead -= STEP;
+                0.
+            } else {
+                self.speech.pop_front().unwrap_or(0.)
+            };
             for (side, dry) in [left, right].into_iter().enumerate() {
-                let value = (dry * self.volume).tanh();
+                let value = (dry * self.volume * self.duck + voice).tanh();
                 debug_assert!(value.is_finite(), "{side}");
                 out.push((value * 30_000.) as i16);
             }
@@ -680,6 +733,7 @@ mod tests {
             Cue::Built,
             Cue::Hammer,
             Cue::Click,
+            Cue::News,
         ];
         list.extend(Who::ALL.map(Cue::Talk));
         list.extend(Visit::ALL.map(Cue::Visit));
@@ -852,6 +906,37 @@ mod tests {
         m.set(at(12.));
         run(&mut m, 1.);
         assert!(loud(&run(&mut m, 5.)) > 100.);
+    }
+
+    #[test]
+    fn the_voice_is_clear_over_the_music() {
+        let word: Vec<i16> = (0..RATE * 4)
+            .map(|i| ((i as f32 * 0.05).sin() * 6000.) as i16)
+            .collect();
+        let mut m = Mixer::new(1);
+        m.set(at(12.));
+        run(&mut m, 4.);
+        let music = loud(&run(&mut m, 4.));
+        m.talk(true, &word);
+        run(&mut m, 2.6);
+        let voice = run(&mut m, 2.);
+        assert!(loud(&voice) > music * 1.5, "{} {music}", loud(&voice));
+        assert!(voice.iter().all(|v| v.abs() < 29_000));
+        run(&mut m, 2.);
+        m.talk(false, &[]);
+        run(&mut m, 2.);
+        assert!(loud(&run(&mut m, 4.)) > music * 0.5);
+        // 音を消していても、ボタンで頼まれた声は出す。止めたらすぐ静かになる
+        m.set(Mood {
+            muted: true,
+            ..at(12.)
+        });
+        run(&mut m, 1.);
+        m.talk(true, &word);
+        run(&mut m, 2.);
+        assert!(loud(&run(&mut m, 1.)) > 1000.);
+        m.quiet();
+        assert!(run(&mut m, 1.).iter().all(|v| *v == 0));
     }
 
     #[test]

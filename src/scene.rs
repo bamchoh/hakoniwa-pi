@@ -17,6 +17,9 @@ const SCREEN: Rect = rect(0., 0., 1920., 1080.);
 /// 音を消すボタン。
 pub const SOUND: Rect = rect(1846., 4., 54., 54.);
 
+/// 読み上げのボタン。
+pub const READ: Rect = rect(1784., 4., 54., 54.);
+
 /// ニュースの帯。
 pub const NEWS: Rect = rect(0., 1036., 1920., 44.);
 
@@ -735,6 +738,8 @@ enum Moving {
     Log(Vec<Note>),
     /// 音のボタン。真なら消している。
     Sound(bool),
+    /// 読み上げのボタン。真なら読んでいる。
+    Read(bool),
     /// クジラ。`t` は来てからの秒数。
     Whale {
         x: f32,
@@ -800,6 +805,7 @@ impl Moving {
             Moving::News(_) => NEWS,
             Moving::Log(_) => LOG,
             Moving::Sound(_) => SOUND,
+            Moving::Read(_) => READ,
             Moving::Whale { x, .. } => rect(x - 130., SEA - 160., 260., 184.),
             Moving::Dolphin { x, y, .. } => around(*x, *y, 44., 44.),
             Moving::Foam { x, y, r } => around(*x, *y, r + 3., r * 0.4 + 3.),
@@ -1005,6 +1011,28 @@ impl Moving {
                     }
                 }
             }
+            Moving::Read(reading) => {
+                let (x, y) = (READ.x + READ.w / 2., READ.y + READ.h / 2.);
+                if *reading {
+                    // 押すと止まる
+                    p.circle(x, y, 25., color(0xffd45a, 0.95));
+                    p.rect(rect(x - 9., y - 9., 18., 18.), 3., color(0x20405a, 1.));
+                } else {
+                    // 新聞
+                    p.circle(x, y, 25., color(0x20405a, 0.28));
+                    p.rect(rect(x - 14., y - 12., 28., 24.), 3., color(0xffffff, 1.));
+                    let ink = color(0x3f6a88, 1.);
+                    p.rect(rect(x - 10., y - 8., 9., 8.), 1., ink);
+                    for (dx, dy, w) in [
+                        (2., -7., 8.),
+                        (2., -2., 8.),
+                        (-10., 3., 20.),
+                        (-10., 7., 20.),
+                    ] {
+                        p.pills(&[rect(x + dx, y + dy, w, 2.)], ink);
+                    }
+                }
+            }
             Moving::Whale { x, t, light } => whale(p, *x, *t, *light),
             Moving::Dolphin {
                 x,
@@ -1065,6 +1093,8 @@ pub struct Scene {
     pub log: Vec<Note>,
     /// 音を消しているか。`None` なら、ボタンを出さない。
     pub muted: Option<bool>,
+    /// ニュースを読んでいるか。`None` なら、ボタンを出さない。
+    pub reading: Option<bool>,
 }
 
 impl Default for Scene {
@@ -1081,6 +1111,7 @@ impl Default for Scene {
             news: None,
             log: vec![],
             muted: None,
+            reading: None,
         }
     }
 }
@@ -1599,6 +1630,7 @@ impl Scene {
         let ahead = self.forecast.clone();
         list.extend(ahead.map(|(weather, text)| Moving::Forecast(weather, text, night)));
         list.extend(self.muted.map(Moving::Sound));
+        list.extend(self.reading.map(Moving::Read));
         list.extend(self.news.clone().map(Moving::News));
         if !self.log.is_empty() {
             list.push(Moving::Log(self.log.clone()));
@@ -1865,10 +1897,12 @@ mod tests {
                     let age = visit.seconds() * i as f32 / 24.;
                     w.guest = Some(Guest { visit, age, left });
                     s.muted = Some(i % 3 == 0);
+                    s.reading = Some(i % 4 == 0);
                     partial.draw(&mut s, &w, 0., false);
                     let mut whole = Canvas::new();
                     let mut fresh = Scene {
                         muted: s.muted,
+                        reading: s.reading,
                         ..Scene::default()
                     };
                     whole.draw(&mut fresh, &w, 0., true);
@@ -1876,7 +1910,7 @@ mod tests {
                     assert!(same, "{visit:?} {day} {left} {age}");
                 }
                 assert!(partial.0.data() != plain);
-                (w.guest, s.muted) = (None, None);
+                (w.guest, s.muted, s.reading) = (None, None, None);
                 partial.draw(&mut s, &w, 0., false);
                 assert!(partial.0.data() == plain, "{visit:?} leaves nothing");
             }
