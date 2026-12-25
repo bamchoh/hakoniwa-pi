@@ -265,6 +265,8 @@ mod tests {
             grammar: "root ::= \"a\"".into(),
             rules: String::new(),
             diary: false,
+            cast: None,
+            model: "",
         }
     }
 

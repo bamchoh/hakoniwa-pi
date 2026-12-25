@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     island::Island,
     villager::Who,
+    visit::Visit,
     world::{Event, EventKind},
 };
 
@@ -36,6 +37,15 @@ struct Bond {
     day: i32,
 }
 
+/// お客さんを見た回数。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Sight {
+    pub times: u32,
+    /// 最後に見た日と、その日に見た回数。
+    day: i32,
+    pub today: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Memory {
     lives: [Life; 4],
@@ -46,6 +56,9 @@ pub struct Memory {
     /// 音を消しているか。
     #[serde(default)]
     pub muted: bool,
+    /// 前の版のファイルにはない。
+    #[serde(default)]
+    sights: [[Sight; 3]; 4],
 }
 
 impl Default for Memory {
@@ -59,7 +72,19 @@ impl Default for Memory {
             bonds: [[bond; 4]; 4],
             island: None,
             muted: false,
+            sights: Default::default(),
         }
+    }
+}
+
+impl Sight {
+    fn see(&mut self, day: i32) {
+        self.today = if self.times > 0 && self.day == day {
+            self.today + 1
+        } else {
+            1
+        };
+        (self.times, self.day) = (self.times + 1, day);
     }
 }
 
@@ -86,13 +111,32 @@ impl Memory {
     /// 壊れていれば、新しい島として始める。壊れたファイルは別名で残す。
     pub fn parse(dir: &Path, data: &[u8]) -> Self {
         let path = dir.join(FILE);
-        serde_json::from_slice(data).unwrap_or_else(|error| {
+        let mut memory = serde_json::from_slice(data).unwrap_or_else(|error| {
             log::warn!("{} is broken: {error}", path.display());
             if let Err(error) = fs::rename(&path, dir.join("memory.json.broken")) {
                 log::warn!("cannot keep the broken file: {error}");
             }
             Self::default()
-        })
+        });
+        memory.recall_sights();
+        memory
+    }
+
+    /// 回数を数えていなかった版の記憶でも、見たことは覚えている。
+    fn recall_sights(&mut self) {
+        for (life, sights) in self.lives.iter().zip(&mut self.sights) {
+            for e in &life.events {
+                if let EventKind::Saw(visit) = e.kind
+                    && sights[visit as usize].times == 0
+                {
+                    sights[visit as usize].see(e.day);
+                }
+            }
+        }
+    }
+
+    pub fn sight(&self, who: Who, visit: Visit) -> Sight {
+        self.sights[who as usize][visit as usize]
     }
 
     pub fn to_json(&self) -> Vec<u8> {
@@ -138,6 +182,9 @@ impl Memory {
                 bond.day = e.day;
                 bond.value = (bond.value + 2).min(100);
             }
+        }
+        if let EventKind::Saw(visit) = e.kind {
+            self.sights[e.who as usize][visit as usize].see(e.day);
         }
         let events = &mut self.lives[e.who as usize].events;
         if !events
@@ -200,6 +247,27 @@ mod tests {
             day,
             text: text.into(),
         }
+    }
+
+    #[test]
+    fn counts_what_they_saw() {
+        let saw = |day| event(day, Who::Nami, EventKind::Saw(Visit::Whale));
+        let mut m = Memory::default();
+        let count = |m: &Memory| {
+            let s = m.sight(Who::Nami, Visit::Whale);
+            (s.times, s.today)
+        };
+        assert_eq!(count(&m), (0, 0));
+        for (day, want) in [(0, (1, 1)), (0, (2, 2)), (3, (3, 1)), (3, (4, 2))] {
+            m.record(&saw(day));
+            assert_eq!(count(&m), want);
+        }
+        assert_eq!(m.sight(Who::Mochi, Visit::Whale).times, 0);
+        // 数えていなかった版のファイル
+        let mut old: serde_json::Value = serde_json::from_slice(&m.to_json()).unwrap();
+        old.as_object_mut().unwrap().remove("sights");
+        let old = Memory::parse(Path::new("/nonexistent"), old.to_string().as_bytes());
+        assert_eq!(count(&old), (1, 1));
     }
 
     #[test]

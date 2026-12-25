@@ -1,5 +1,8 @@
 //! 言語モデルへの頼み方、返事の検査、用意した文、話す間合い。
+use std::collections::VecDeque;
+
 use crate::{
+    chat::{self, Script},
     island::Work,
     memory::Memory,
     season::{festival, season},
@@ -7,16 +10,21 @@ use crate::{
     world::{Event, EventKind, Rng, Weather, World},
 };
 
+/// 頼む Claude のモデル。ふだんのひとりごとは、短く、回数が多い。
+pub const LINES: &str = "claude-haiku-5-5";
+/// 日記。1 日に 4 回だけ。
+pub const DIARY: &str = "claude-opus-5-6";
+/// 会話の台本。
+pub const CHAT: &str = "claude-haiku-5-5";
+/// ときどき、会話をもっと上手に書いてもらう。1 回 1 セントほどかかる。
+pub const BEST_CHAT: &str = "claude-opus-5-6";
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Topic {
     /// ひとりごと。
     Mutter(Who),
-    /// `heard` があれば、それへの返事。
-    Chat {
-        from: Who,
-        to: Who,
-        heard: Option<String>,
-    },
+    /// 2 匹の会話。`from` が呼びかける。
+    Chat { from: Who, to: Who },
     /// 書く子と、書く日。
     Diary(Who, i32),
 }
@@ -40,6 +48,10 @@ pub struct Prompt {
     /// 出してよい文字と長さを、ことばで書いたもの (Claude に使う)。
     pub rules: String,
     pub diary: bool,
+    /// 会話の台本なら、出てくる 2 匹。
+    pub cast: Option<[Who; 2]>,
+    /// 頼む Claude のモデル。
+    pub model: &'static str,
 }
 
 /// 文に使ってよい文字。英語や記号の混ざった文を出させない。
@@ -164,7 +176,7 @@ fn plainly(who: Who, action: Action, place: Place) -> &'static str {
 }
 
 /// 今の場面を短く言う。
-fn scene(who: Who, world: &World) -> String {
+pub fn scene(who: Who, world: &World) -> String {
     let v = world.get(who);
     let doing = match (v.action, v.place) {
         (Action::Farm, _) => match v.harvest {
@@ -199,7 +211,7 @@ fn scene(who: Who, world: &World) -> String {
 }
 
 /// 日記の材料と、用意した文、書かれているべき語。
-fn story(who: Who, kind: EventKind) -> (String, String, Vec<&'static str>) {
+pub fn story(who: Who, kind: EventKind) -> (String, String, Vec<&'static str>) {
     let (fact, plain, words): (String, &str, &[&'static str]) = match kind {
         EventKind::Woke => (
             "朝、早く起きた。".into(),
@@ -334,6 +346,9 @@ fn highlights<'a>(events: &[&'a Event]) -> Vec<&'a Event> {
 }
 
 pub fn prompt(topic: &Topic, world: &World, memory: &Memory) -> Prompt {
+    if let Topic::Chat { from, to } = topic {
+        return chat::prompt(*from, *to, world, memory);
+    }
     let who = topic.who();
     let endings = who.endings().map_quoted();
     let ending_hint = who.endings()[0].trim_end_matches('。');
@@ -364,13 +379,8 @@ pub fn prompt(topic: &Topic, world: &World, memory: &Memory) -> Prompt {
             grammar: format!("root ::= s s\ns ::= c{{{low},{high}}} ({endings})\nc ::= {LETTERS}"),
             rules: rules(who, 2, high),
             diary: true,
-        };
-    }
-    let mut user = scene(who, world);
-    if let Topic::Chat { to, heard, .. } = topic {
-        user = match heard {
-            Some(line) => format!("{user}{}が「{line}」と言った。返事をする。", to.name()),
-            None => format!("{user}{}に話しかける。", to.name()),
+            cast: None,
+            model: DIARY,
         };
     }
     let (low, high) = LINE;
@@ -380,10 +390,12 @@ pub fn prompt(topic: &Topic, world: &World, memory: &Memory) -> Prompt {
             who.character()
         ),
         examples: who.examples().map(|(q, a)| (q.into(), a.into())).to_vec(),
-        user,
+        user: scene(who, world),
         grammar: format!("root ::= c{{{low},{high}}} ({endings})\nc ::= {LETTERS}"),
         rules: rules(who, 1, high),
         diary: false,
+        cast: None,
+        model: LINES,
     }
 }
 
@@ -414,13 +426,18 @@ fn letter(c: char) -> bool {
     matches!(c, 'ぁ'..='ゖ' | 'ァ'..='ヺ' | 'ー' | '一'..='龠' | '々' | '〜' | '、' | '！' | '？' | '…' | '。')
 }
 
-/// 意味の通らない繰り返しがあるか。
-fn stutters(text: &str) -> bool {
+/// 同じ音を何度もくり返しているか。
+fn repeats(text: &str) -> bool {
     let c: Vec<char> = text.chars().collect();
     let again = |n: usize, times: usize| {
         (0..c.len().saturating_sub(n * times - 1))
             .any(|i| (n..n * times).all(|k| c[i + k] == c[i + k % n]))
     };
+    again(1, 3) || again(2, 3) || again(3, 3)
+}
+
+/// 小さなモデルが作りがちな、言いそこないがあるか。
+fn stutters(text: &str) -> bool {
     let odd = [
         "をを",
         "がが",
@@ -434,7 +451,7 @@ fn stutters(text: &str) -> bool {
         "んんん",
         "のの",
     ];
-    again(1, 3) || again(2, 3) || again(3, 3) || odd.iter().any(|w| text.contains(w))
+    repeats(text) || odd.iter().any(|w| text.contains(w))
 }
 
 /// のんびりした島に合わない、暗い話や現実の話のことば。
@@ -444,12 +461,19 @@ const UNFIT: &[&str] = &[
     "薬",
 ];
 
+/// 使ってよい文字とことばだけか。
+pub fn sound_words(text: &str) -> bool {
+    text.chars().all(letter) && !repeats(text) && !UNFIT.iter().any(|w| text.contains(w))
+}
+
 /// 使える文なら整えて返す。`events` はその日のできごとで、日記のときだけ使う。
 pub fn accept(topic: &Topic, raw: &str, events: &[&Event]) -> Option<String> {
+    if let Topic::Chat { from, to } = topic {
+        return chat::accept(*from, *to, raw);
+    }
     let who = topic.who();
     let text = raw.split("</s>").next()?.trim();
-    let unfit = UNFIT.iter().any(|w| text.contains(w));
-    if !text.chars().all(letter) || stutters(text) || unfit {
+    if !sound_words(text) || stutters(text) {
         return None;
     }
     let sentences: Vec<&str> = text.split_inclusive('。').collect();
@@ -506,6 +530,9 @@ pub fn fallback(topic: &Topic, world: &World, memory: &Memory, seed: u64) -> Str
     if let (Topic::Mutter(_), Action::Build) = (topic, world.get(who).action) {
         return Work::lines(who)[(rng.next() * 3.) as usize % 3].into();
     }
+    if let Topic::Chat { from, to } = topic {
+        return chat::prepared(*from, *to, world, &mut rng);
+    }
     let mut pick = |list: &[&str]| list[(rng.next() * list.len() as f32) as usize].to_string();
     match topic {
         Topic::Diary(_, day) => {
@@ -531,55 +558,7 @@ pub fn fallback(topic: &Topic, world: &World, memory: &Memory, seed: u64) -> Str
             }
             lines.concat()
         }
-        Topic::Chat { heard: Some(_), .. } => pick(match who {
-            Who::Mochi => &[
-                "それはいい考えだも。",
-                "うんうん、わかるんだも。",
-                "のんびりいくのがいいんだも。",
-                "あとでおやつにするんだも。",
-            ],
-            Who::Sora => &[
-                "ほんと、いっしょに行こうよ。",
-                "それ、すごくいいね。",
-                "もっと聞かせてほしいよ。",
-                "わくわくしてきたね。",
-            ],
-            Who::Tsumugi => &[
-                "ふうん、わるくないにゃ。",
-                "気がむいたら行くにゃ。",
-                "それより、ねむたいにゃ。",
-                "まあ、そうかもにゃ。",
-            ],
-            Who::Nami => &[
-                "なるほど、そうなのですね。",
-                "わたしも、そう思います。",
-                "むりはしないでほしいです。",
-                "教えてくれて、うれしいです。",
-            ],
-        }),
-        Topic::Chat { heard: None, .. } => pick(match who {
-            Who::Mochi => &[
-                "今日はなにを食べるんだも。",
-                "いっしょにひと休みするんだも。",
-                "いい風がふいているんだも。",
-            ],
-            Who::Sora => &[
-                "ねえ、今日はなにをしたの、気になるよ。",
-                "あっちに花がさいていたよ。",
-                "会えてうれしいよ。",
-            ],
-            Who::Tsumugi => &[
-                "となり、あいているにゃ。",
-                "なにかおもしろいことないかにゃ。",
-                "ひまだから話してあげるにゃ。",
-            ],
-            Who::Nami => &[
-                "お元気そうで、安心しました。",
-                "畑の野菜が、よく育っています。",
-                "足もとに気をつけてほしいです。",
-            ],
-        }),
-        Topic::Mutter(_) => {
+        _ => {
             let action = world.get(who).action;
             let list: [&str; 3] = match (who, action) {
                 (Who::Mochi, Action::Fish) => [
@@ -725,8 +704,11 @@ pub struct Director {
     rng: Rng,
     /// 次に話してよい時刻 (秒)。
     ready: f64,
-    /// 会話の続き。(返す子, 話した子, 聞いたせりふ, 返す時刻)
-    reply: Option<(Who, Who, String, f64)>,
+    /// 会話の台本の残りと、次のせりふの時刻。
+    script: VecDeque<(Who, String)>,
+    due: f64,
+    /// 話している 2 匹。
+    pair: Option<(Who, Who)>,
     /// 今の会話でもう話し始めた子。
     talking: Option<Who>,
     diaries: Vec<(i32, Who)>,
@@ -740,28 +722,38 @@ impl Director {
         Self {
             rng: Rng::new(seed ^ 0xd1ec),
             ready: 8.,
-            reply: None,
+            script: VecDeque::new(),
+            due: 0.,
+            pair: None,
             talking: None,
             diaries: vec![],
         }
     }
 
-    /// `from` が `to` に話したので、少し後で返事をさせる。
-    pub fn heard(&mut self, from: Who, to: Who, line: String, now: f64) {
-        self.reply = Some((to, from, line, now + 3.5));
+    /// 台本を始める。
+    pub fn perform(&mut self, from: Who, to: Who, script: Script, now: f64) {
+        self.script = script.into();
+        self.pair = Some((from, to));
+        self.due = now;
+    }
+
+    /// 今言うせりふ。読み終わるころに、次を言う。
+    pub fn line(&mut self, world: &World, now: f64) -> Option<(Who, String)> {
+        let (a, b) = self.pair?;
+        if world.get(a).action != Action::Chat(b) || world.get(b).action != Action::Chat(a) {
+            self.script.clear();
+            self.pair = None;
+            return None;
+        }
+        if now < self.due {
+            return None;
+        }
+        let line = self.script.pop_front()?;
+        self.due = now + 2.2 + 0.13 * line.1.chars().count() as f64;
+        Some(line)
     }
 
     pub fn next(&mut self, world: &World, memory: &Memory, now: f64) -> Option<Topic> {
-        let chatting = |a: Who, b: Who| world.get(a).action == Action::Chat(b);
-        if let Some((from, to, _, due)) = &self.reply {
-            if !chatting(*from, *to) {
-                self.reply = None;
-            } else if now >= *due {
-                let (from, to, line, _) = self.reply.take()?;
-                let heard = Some(line);
-                return Some(Topic::Chat { from, to, heard });
-            }
-        }
         if let Some(who) = self.talking
             && !matches!(world.get(who).action, Action::Chat(_))
         {
@@ -795,8 +787,7 @@ impl Director {
             });
             if let Some((from, to)) = pair {
                 self.talking = Some(from);
-                let heard = None;
-                return Some(Topic::Chat { from, to, heard });
+                return Some(Topic::Chat { from, to });
             }
         }
         let quiet = |a: Action| !matches!(a, Action::Sleep | Action::Chat(_));
@@ -976,15 +967,9 @@ mod tests {
                         for seed in 0..12 {
                             let m = Memory::default();
                             let to = Who::ALL[(who as usize + 1) % 4];
-                            for heard in [None, Some("いい天気だね。".to_string())] {
-                                let chat = Topic::Chat {
-                                    from: who,
-                                    to,
-                                    heard,
-                                };
-                                let line = fallback(&chat, &w, &m, seed);
-                                assert_eq!(accept(&chat, &line, &[]), Some(line));
-                            }
+                            let chat = Topic::Chat { from: who, to };
+                            let line = fallback(&chat, &w, &m, seed);
+                            assert_eq!(accept(&chat, &line, &[]), Some(line));
                             let mutter = Topic::Mutter(who);
                             let line = fallback(&mutter, &w, &m, seed);
                             assert_eq!(accept(&mutter, &line, &[]), Some(line));
@@ -1066,7 +1051,12 @@ mod tests {
         for who in Who::ALL {
             let mut lines: Vec<String> = Bug::ALL.iter().map(|b| b.line(who)).collect();
             lines.push(Bug::lost(who).into());
-            lines.extend(Visit::ALL.iter().flat_map(|v| v.lines(who)).map(Into::into));
+            lines.extend(
+                Visit::ALL
+                    .iter()
+                    .flat_map(|v| v.lines(who).concat())
+                    .map(Into::into),
+            );
             for line in lines {
                 let said = accept(&Topic::Mutter(who), &line, &[]);
                 assert_eq!(said, Some(line), "{who:?}");
@@ -1177,27 +1167,31 @@ mod tests {
     }
 
     #[test]
-    fn topics_are_at_least_60s_apart_except_replies() {
+    fn topics_are_at_least_60s_apart_and_scripts_are_finished() {
         let (mut d, m, mut w) = (Director::new(2), Memory::default(), world(10.));
-        let (mut last, mut mutters, mut replies) = (-100., 0, 0);
+        let (mut last, mut mutters, mut chats, mut said) = (-100., 0, 0, 0);
         for i in 0..36_000 {
             let now = f64::from(i) * 0.1;
             w.step(0.1, w.clock);
-            match d.next(&w, &m, now) {
-                Some(Topic::Chat { heard: Some(_), .. }) => replies += 1,
-                Some(topic) => {
-                    assert!(now - last >= 60., "{now} {last}");
-                    last = now;
-                    if let Topic::Chat { from, to, .. } = topic {
-                        d.heard(from, to, "いい天気だね。".into(), now);
-                    } else {
-                        mutters += 1;
-                    }
+            if let Some(topic) = d.next(&w, &m, now) {
+                assert!(now - last >= 60., "{now} {last}");
+                last = now;
+                if let Topic::Chat { from, to } = topic {
+                    let script = chat::read(&fallback(&topic, &w, &m, 1)).unwrap();
+                    chats += script.len();
+                    d.perform(from, to, script, now);
+                } else {
+                    mutters += 1;
                 }
-                None => {}
+            }
+            if let Some((who, line)) = d.line(&w, now) {
+                w.say(who, line);
+                said += 1;
             }
         }
-        assert!(mutters > 10 && replies > 3, "{mutters} {replies}");
+        assert!(mutters > 10 && chats > 9, "{mutters} {chats}");
+        // 時間が切れたときの、最後の会話だけは途中でもよい
+        assert!(chats - said <= 4, "{said}/{chats}");
     }
 
     #[test]

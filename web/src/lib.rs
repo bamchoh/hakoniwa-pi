@@ -3,6 +3,7 @@ pub mod app;
 pub mod bug;
 pub mod card;
 pub mod chara;
+pub mod chat;
 pub mod costume;
 pub mod decor;
 pub mod face;

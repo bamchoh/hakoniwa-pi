@@ -5,10 +5,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{claude::Claude, llm::Llm, talk::Prompt};
+use crate::{
+    claude::Claude,
+    llm::Llm,
+    talk::{BEST_CHAT, Prompt},
+};
 
 /// 1 日に Claude へ頼む回数の上限。ふだんは 700 回ほど。
 const DAILY: u32 = 1000;
+/// 会話の何回に 1 回を、いちばん上手なモデルに頼むか。朝のうちに使い切らないようにする。
+const EVERY: u32 = 5;
+/// それを 1 日に何回までにするか。
+const BEST: u32 = 20;
 /// Claude がだめだったら、しばらく Pi の中のモデルだけを使う。
 const REST: Duration = Duration::from_secs(300);
 /// 同じことを言わないように、覚えておくせりふの数。
@@ -22,7 +30,10 @@ pub struct Voice {
     resting: Option<Instant>,
     /// 今日の日付と、頼んだ回数。
     asked: (i32, u32),
-    recent: [VecDeque<String>; 4],
+    /// 今日、会話を頼んだ回数。
+    chats: u32,
+    /// 最近のせりふ。最後の 1 つは会話の分。
+    recent: [VecDeque<String>; 5],
 }
 
 impl Voice {
@@ -42,17 +53,18 @@ impl Voice {
             waiting: None,
             resting: None,
             asked: (0, 0),
+            chats: 0,
             recent: Default::default(),
         }
     }
 
     /// 頼む。`slot` はキャラごとの番号、`day` は今日。
-    pub fn ask(&mut self, slot: usize, prompt: Prompt, day: i32) -> bool {
+    pub fn ask(&mut self, slot: usize, mut prompt: Prompt, day: i32) -> bool {
         if self.waiting.is_some() {
             return false;
         }
         if self.asked.0 != day {
-            self.asked = (day, 0);
+            (self.asked, self.chats) = ((day, 0), 0);
         }
         let rested = self.resting.is_none_or(|t| t.elapsed() >= REST);
         if let Some(claude) = &self.claude
@@ -60,14 +72,25 @@ impl Voice {
             && self.asked.1 < DAILY
             && !self.llm.busy()
         {
-            let recent = self.recent[slot].iter().cloned().collect();
+            if prompt.cast.is_some() {
+                if self.chats.is_multiple_of(EVERY) && self.chats / EVERY < BEST {
+                    prompt.model = BEST_CHAT;
+                }
+                self.chats += 1;
+            }
+            let recent = self.recent[shelf(slot, &prompt)].iter().cloned().collect();
             if claude.ask(prompt.clone(), recent) {
                 self.asked.1 += 1;
                 self.waiting = Some((slot, prompt));
                 return true;
             }
         }
-        self.llm.ask(slot, prompt)
+        self.ask_llm(slot, prompt)
+    }
+
+    /// 会話の台本は、Pi の中のモデルには難しいので頼まない。
+    fn ask_llm(&mut self, slot: usize, prompt: Prompt) -> bool {
+        prompt.cast.is_none() && self.llm.ask(slot, prompt)
     }
 
     /// 返事が届いていれば受け取る。待たない。
@@ -83,7 +106,7 @@ impl Voice {
                 let (input, output) = (reply.tokens.input, reply.tokens.output);
                 log::info!("claude model={} in={input} out={output}", reply.model);
                 if !prompt.diary {
-                    let recent = &mut self.recent[slot];
+                    let recent = &mut self.recent[shelf(slot, &prompt)];
                     recent.push_back(reply.text.clone());
                     if recent.len() > RECENT {
                         recent.pop_front();
@@ -95,7 +118,7 @@ impl Voice {
                 log::warn!("claude: {error}");
                 self.resting = Some(Instant::now());
                 // 代わりに頼めたら、その返事を待つ
-                if self.llm.ask(slot, prompt) {
+                if self.ask_llm(slot, prompt) {
                     None
                 } else {
                     Some(Err(error))
@@ -105,9 +128,14 @@ impl Voice {
     }
 }
 
+fn shelf(slot: usize, prompt: &Prompt) -> usize {
+    if prompt.cast.is_some() { 4 } else { slot }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{talk::CHAT, villager::Who};
     use anthropic::{transport::mock::MockHttpClient, types::messages::Message};
     use std::thread;
 
@@ -119,6 +147,8 @@ mod tests {
             grammar: String::new(),
             rules: String::new(),
             diary: false,
+            cast: None,
+            model: crate::talk::LINES,
         }
     }
 
@@ -178,6 +208,45 @@ mod tests {
         assert!(!v.ask(0, prompt(), 5));
         assert!(v.ask(0, prompt(), 6));
         assert!(wait(&mut v).is_ok());
+    }
+
+    #[test]
+    fn the_best_writer_is_asked_now_and_then_up_to_a_limit() {
+        let api = MockHttpClient::new();
+        let mut v = voice(&api);
+        let chat = Prompt {
+            cast: Some([Who::Sora, Who::Nami]),
+            model: CHAT,
+            ..prompt()
+        };
+        let lines = r#"{"lines":[{"who":"そら","text":"やあ。"}]}"#;
+        let ask = |v: &mut Voice, day| {
+            api.push_message(Message::mock(lines));
+            assert!(v.ask(1, chat.clone(), day));
+            assert!(wait(v).is_ok());
+            api.requests().last().unwrap().json()["model"] == BEST_CHAT
+        };
+        let day: Vec<bool> = (0..130).map(|_| ask(&mut v, 5)).collect();
+        assert_eq!(day.iter().filter(|best| **best).count(), 20);
+        assert_eq!(day[..6], [true, false, false, false, false, true]);
+        assert!(!day[100]);
+        assert!(ask(&mut v, 6), "次の日は、また頼める");
+    }
+
+    #[test]
+    fn a_failed_conversation_is_not_given_to_the_local_model() {
+        let api = MockHttpClient::new();
+        api.push_json(400, "{}");
+        // つながらない先でも、頼めば真になる
+        let mut v = Voice::with(Some(Claude::with(api.client())), Llm::connect(9));
+        let chat = Prompt {
+            cast: Some([Who::Sora, Who::Nami]),
+            ..prompt()
+        };
+        assert!(v.ask(1, chat.clone(), 5));
+        assert!(wait(&mut v).is_err());
+        assert!(!v.ask(1, chat, 5));
+        assert!(v.ask(1, prompt(), 5));
     }
 
     #[test]

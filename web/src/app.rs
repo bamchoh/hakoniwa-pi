@@ -4,6 +4,7 @@ use serde_json::json;
 
 use crate::{
     bug::Bug,
+    chat,
     chara::{self, Pose},
     memory::{DiaryPage, Memory},
     paint::Painter,
@@ -300,12 +301,16 @@ impl App {
         let turn = self.step as usize;
         if !able.is_empty() {
             let (who, visit) = able[turn % able.len()];
-            self.world.say(who, visit.lines(who)[turn / 4 % 2].into());
+            let line = visit.line(who, self.memory.sight(who, visit));
+            self.world.say(who, line.into());
         }
     }
 
     fn talk(&mut self) {
         let now = self.now();
+        if let Some((who, line)) = self.director.line(&self.world, now) {
+            self.world.say(who, line);
+        }
         let Some(topic) = self.director.next(&self.world, &self.memory, now) else {
             return;
         };
@@ -317,11 +322,10 @@ impl App {
         let gone = v.indoors() || action == Action::Sleep;
         match topic {
             Topic::Diary(_, day) => self.memory.write_diary(who, DiaryPage { day, text: line }),
-            Topic::Chat { to, heard, .. } if action == Action::Chat(to) => {
-                if heard.is_none() {
-                    self.director.heard(who, to, line.clone(), now);
+            Topic::Chat { to, .. } if action == Action::Chat(to) => {
+                if let Some(script) = chat::read(&line) {
+                    self.director.perform(who, to, script, now);
                 }
-                self.world.say(who, line);
             }
             Topic::Mutter(_) if !gone => self.world.say(who, line),
             _ => {}

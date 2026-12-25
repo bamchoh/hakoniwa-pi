@@ -13,7 +13,7 @@ use jiff::{
 use crate::{
     bug::Bug,
     card::{self, Card},
-    chara,
+    chara, chat,
     island::Work,
     memory::{DiaryPage, Memory},
     paint::{Painter, Rect},
@@ -349,7 +349,8 @@ impl App {
         let turn = (self.now * 10.) as usize;
         if !able.is_empty() {
             let (who, visit) = able[turn % able.len()];
-            self.world.say(who, visit.lines(who)[turn / 4 % 2].into());
+            let line = visit.line(who, self.memory.sight(who, visit));
+            self.world.say(who, line.into());
         }
     }
 
@@ -383,6 +384,9 @@ impl App {
             };
             let line = line.unwrap_or_else(|| self.prepared(&topic));
             self.speak(&topic, line, now);
+        }
+        if let Some((who, line)) = self.director.line(&self.world, now) {
+            self.world.say(who, line);
         }
         if self.pending.is_some() {
             return;
@@ -419,11 +423,11 @@ impl App {
                 let day = *day;
                 self.memory.write_diary(who, DiaryPage { day, text: line });
             }
-            Topic::Chat { to, heard, .. } if action == Action::Chat(*to) => {
-                if heard.is_none() {
-                    self.director.heard(who, *to, line.clone(), now);
+            Topic::Chat { to, .. } if action == Action::Chat(*to) => {
+                self.world.stop_thinking(who);
+                if let Some(script) = chat::read(&line) {
+                    self.director.perform(who, *to, script, now);
                 }
-                self.world.say(who, line);
             }
             Topic::Mutter(_) if !gone => self.world.say(who, line),
             _ => self.world.stop_thinking(who),
@@ -678,7 +682,8 @@ mod tests {
                 for (v, old) in a.world.villagers.iter().zip(&mut before) {
                     let text = v.bubble.as_ref().map(|b| b.text.clone());
                     let new = text != *old && text.is_some();
-                    let about = visit.lines(v.who).map(|l| Some(l.to_string()));
+                    let about = visit.lines(v.who).concat();
+                    let about: Vec<_> = about.iter().map(|l| Some(l.to_string())).collect();
                     said += usize::from(new && about.contains(&text));
                     *old = text;
                 }
@@ -801,9 +806,9 @@ mod tests {
     }
 
     #[test]
-    fn most_chats_are_answered_even_when_the_model_is_slow() {
+    fn most_chats_are_finished_even_when_the_model_is_slow() {
         for delay in [0., 12., 26.] {
-            let (mut opened, mut answered) = (0, 0);
+            let (mut opened, mut planned, mut said) = (0, 0, 0);
             let mut a = app(9.);
             let mut waiting: Option<(Topic, f64)> = None;
             for i in 0..(10 * 36_000) {
@@ -812,16 +817,12 @@ mod tests {
                 if let Some((topic, due)) = waiting.take() {
                     if now >= due {
                         let line = a.prepared(&topic);
-                        a.speak(&topic, line, now);
-                        let said = a.world.get(topic.who()).bubble.is_some();
-                        if let Topic::Chat { heard, .. } = &topic
-                            && said
+                        a.speak(&topic, line.clone(), now);
+                        if let Topic::Chat { from, to } = topic
+                            && a.world.get(from).action == Action::Chat(to)
                         {
-                            *(if heard.is_some() {
-                                &mut answered
-                            } else {
-                                &mut opened
-                            }) += 1;
+                            opened += 1;
+                            planned += chat::read(&line).unwrap().len();
                         }
                     } else {
                         waiting = Some((topic, due));
@@ -830,12 +831,13 @@ mod tests {
                     a.world.think(topic.who());
                     waiting = Some((topic, now + delay));
                 }
+                if let Some((who, line)) = a.director.line(&a.world, now) {
+                    a.world.say(who, line);
+                    said += 1;
+                }
             }
             assert!(opened > 20, "{delay} {opened}");
-            assert!(
-                answered * 100 >= opened * 95,
-                "{delay}: {answered}/{opened}"
-            );
+            assert!(said * 100 >= planned * 95, "{delay}: {said}/{planned}");
         }
     }
 

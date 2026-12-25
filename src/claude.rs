@@ -13,14 +13,10 @@ use anthropic::{
     },
 };
 
-use serde_json::json;
+use serde_json::{Value, json};
 
-use crate::talk::Prompt;
+use crate::{talk::Prompt, villager::Who};
 
-/// ふだんのせりふ。短く、回数が多い。
-pub const LINES: &str = "claude-haiku-5-5";
-/// 日記。1 日に 4 回だけ。
-pub const DIARY: &str = "claude-opus-5-6";
 /// 返事を待つ時間。だめなら Pi の中のモデルに頼むので、短くする。
 const PATIENCE: Duration = Duration::from_secs(12);
 /// 考える分も含めた長さの上限。
@@ -110,25 +106,48 @@ impl Claude {
 
 async fn request(client: &Client, question: &Question) -> Result<Reply, String> {
     let Question { prompt, recent } = question;
-    let model = if prompt.diary { DIARY } else { LINES };
+    let model = prompt.model;
     let mut system = format!("{}\n{}\n\n書き方の見本:", prompt.system, prompt.rules);
     for (scene, line) in &prompt.examples {
         system += &format!("\n場面: {scene}\n答え: {line}");
     }
     let mut user = prompt.user.clone();
     if !recent.is_empty() {
-        user += "\n\n最近話したこと (同じ話や言い回しをくり返さない):";
+        user += if prompt.cast.is_some() {
+            "\n\n最近の会話 (同じ話題やおちをくり返さない):"
+        } else {
+            "\n\n最近話したこと (同じ話や言い回しをくり返さない):"
+        };
         for line in recent {
             user += &format!("\n{line}");
         }
     }
     // 考えた過程を本文に書いてしまうことがあるので、答えの形を決める
-    let schema = json!({
-        "type": "object",
-        "properties": {"text": {"type": "string", "description": "せりふか日記の本文だけ"}},
-        "required": ["text"],
-        "additionalProperties": false,
-    });
+    let object = |properties: Value, required: Value| {
+        json!({
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": false,
+        })
+    };
+    let schema = match prompt.cast {
+        Some(cast) => {
+            let who = json!({"type": "string", "enum": cast.map(Who::name)});
+            let line = object(
+                json!({"who": who, "text": {"type": "string", "description": "せりふだけ"}}),
+                json!(["who", "text"]),
+            );
+            object(
+                json!({"lines": {"type": "array", "items": line}}),
+                json!(["lines"]),
+            )
+        }
+        None => object(
+            json!({"text": {"type": "string", "description": "せりふか日記の本文だけ"}}),
+            json!(["text"]),
+        ),
+    };
     let params = MessageCreateParams::new(model, [MessageParam::user(user)], MAX_TOKENS)
         .system(system)
         .output_config(
@@ -150,9 +169,15 @@ async fn request(client: &Client, question: &Question) -> Result<Reply, String> 
         Some(StopReason::MaxTokens) => return Err("cut off".into()),
         _ => {}
     }
-    let answer: serde_json::Value =
+    let answer: Value =
         serde_json::from_str(&message.text()).map_err(|e| format!("odd reply: {e}"))?;
-    let text = answer["text"].as_str().unwrap_or("").trim().to_string();
+    let text = match answer["lines"].as_array() {
+        Some(lines) => {
+            let line = |l: &Value| Some(format!("{}：{}", l["who"].as_str()?, l["text"].as_str()?));
+            lines.iter().filter_map(line).collect::<Vec<_>>().join("\n")
+        }
+        None => answer["text"].as_str().unwrap_or("").trim().to_string(),
+    };
     if text.is_empty() {
         return Err("no text in the reply".into());
     }
@@ -166,6 +191,7 @@ async fn request(client: &Client, question: &Question) -> Result<Reply, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::talk::{CHAT, DIARY, LINES};
     use anthropic::{transport::mock::MockHttpClient, types::messages::Message};
     use std::time::Instant;
 
@@ -177,6 +203,8 @@ mod tests {
             grammar: String::new(),
             rules: "短く。".into(),
             diary,
+            cast: None,
+            model: if diary { DIARY } else { LINES },
         }
     }
 
@@ -226,6 +254,29 @@ mod tests {
         assert!(claude.ask(prompt(true), vec![]));
         assert_eq!(wait(&claude).unwrap().model, DIARY);
         assert_eq!(api.requests()[0].json()["model"], DIARY);
+    }
+
+    #[test]
+    fn a_conversation_comes_back_as_a_script() {
+        let api = MockHttpClient::new();
+        let lines = json!({"lines": [
+            {"who": "なみ", "text": "雲が出てきました。"},
+            {"who": "もち", "text": "パンだも？"},
+        ]});
+        api.push_message(Message::mock(lines.to_string()));
+        let claude = Claude::with(api.client());
+        let prompt = Prompt {
+            cast: Some([Who::Nami, Who::Mochi]),
+            model: CHAT,
+            ..prompt(false)
+        };
+        assert!(claude.ask(prompt, vec![]));
+        let reply = wait(&claude).unwrap();
+        assert_eq!(reply.text, "なみ：雲が出てきました。\nもち：パンだも？");
+        let body = api.requests()[0].json();
+        let who = &body["output_config"]["format"]["schema"]["properties"]["lines"]["items"];
+        assert_eq!(who["properties"]["who"]["enum"], json!(["なみ", "もち"]));
+        assert_eq!(body["model"], CHAT);
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //!
 //! hakoniwa-talk PORT [回数]      (llama-server は別に動かしておく)
 //! hakoniwa-talk KEYFILE [回数]   (Claude API。料金がかかる)
+//! hakoniwa-talk KEYFILE 回数 MODEL   (会話の台本だけを、そのモデルに書かせる)
 use std::{thread::sleep, time::Duration, time::Instant};
 
 use hakoniwa::{
@@ -46,7 +47,7 @@ fn main() {
         (Action::Idle, Place::Plaza, Weather::Rain, 12.),
     ];
     let mut good = [(0, 0); 3];
-    let mut heard = String::new();
+    let model: Option<&'static str> = args.next().map(|m| &*m.leak());
     for i in 0..count {
         let who = Who::ALL[i % 4];
         let (action, place, weather, hour) = scenes[(i / 4 + i) % 4];
@@ -54,19 +55,19 @@ fn main() {
         world.weather = weather;
         let v = &mut world.villagers[who as usize];
         (v.action, v.place) = (action, place);
-        let kind = i / 4 % 3;
+        let kind = if model.is_some() { 1 } else { i / 4 % 3 };
+        if model.is_some() {
+            world.clock.hour += i as f32 * 0.2;
+        }
         let to = Who::ALL[(i + 1) % 4];
         let topic = match kind {
             0 => Topic::Mutter(who),
-            1 => Topic::Chat {
-                from: who,
-                to,
-                heard: Some(heard.clone()).filter(|h| !h.is_empty()),
-            },
+            1 => Topic::Chat { from: who, to },
             _ => Topic::Diary(who, 1),
         };
         let start = Instant::now();
-        let prompt = prompt(&topic, &world, &memory);
+        let mut prompt = prompt(&topic, &world, &memory);
+        prompt.model = model.unwrap_or(prompt.model);
         if !voice.ask(i % 4, prompt, 1) {
             println!("cannot ask");
             break;
@@ -89,8 +90,8 @@ fn main() {
         good[kind].0 += usize::from(ok.is_some());
         let mark = if ok.is_some() { "o" } else { "x" };
         let seconds = start.elapsed().as_secs_f32();
-        println!("{mark} {seconds:4.1}s {topic:?} -> {raw}");
-        heard = ok.filter(|_| kind < 2).unwrap_or_default();
+        let raw = raw.replace('\n', "\n    ");
+        println!("{mark} {seconds:4.1}s {topic:?} ->\n    {raw}");
     }
     println!("mutter, chat, diary (accepted/all): {good:?}");
 }
