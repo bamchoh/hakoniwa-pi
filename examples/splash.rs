@@ -1,5 +1,6 @@
-//! 起動中に出す絵を、カーネルが読める TGA で作る。
-//!   cargo run --example splash target/splash.tga && gzip -9nc target/splash.tga > deploy/splash.tga.gz
+//! 起動中と終了中に出す絵を、カーネルが読める TGA で作る。
+//!   cargo run --example splash target/splash.tga じゅんびちゅう… && gzip -9nc target/splash.tga > deploy/splash.tga.gz
+//!   cargo run --example splash target/goodbye.tga またね && gzip -9nc target/goodbye.tga > deploy/goodbye.tga.gz
 use std::collections::HashMap;
 
 use hakoniwa::{
@@ -13,6 +14,7 @@ use raden::{Image, PipelineRuntime, PixelFormat};
 
 fn main() {
     let path = std::env::args().nth(1).expect("FILE");
+    let line = std::env::args().nth(2).expect("LINE");
     let world = World::new(Clock { day: 1, hour: 12. }, 1);
     let mut image = Image::new(1920, 1080, PixelFormat::Prgb32);
     let (mut rt, fonts) = (PipelineRuntime::new(), Fonts::load().unwrap());
@@ -78,8 +80,7 @@ fn main() {
         white,
         "はこにわ",
     );
-    let line = "じゅんびちゅう…";
-    p.text(960., 984., 40., Face::Regular, Align::Center, white, line);
+    p.text(960., 984., 40., Face::Regular, Align::Center, white, &line);
     std::fs::write(path, tga(&image)).unwrap();
 }
 

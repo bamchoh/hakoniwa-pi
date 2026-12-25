@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pi 上で root として使う。起動中の文字の代わりに、はこにわの絵を出す。
+# Pi 上で root として使う。起動中と終了中の文字の代わりに、はこにわの絵を出す。
 #   sudo ./install-splash.sh               導入と更新
 #   sudo ./install-splash.sh --uninstall   元に戻す
 # 起動しなくなったら、SD カードを PC に挿し、cmdline.txt と config.txt を
@@ -16,7 +16,7 @@ boot=/boot/firmware
 # 足した設定を消す sed
 clean='s/ ?\b(fullscreen_logo|fullscreen_logo_name|vt\.global_cursor_default)=[^ ]*//g; s/ ?\b(console=tty3|loglevel=3)( |$)/\2/g; s/^ +| +$//g'
 lib=/usr/local/lib/hakoniwa
-unit=hakoniwa-splash.service
+units=(hakoniwa-splash.service hakoniwa-goodbye.service)
 mark='# はこにわ: 電源を入れた直後の虹色の画面を消す'
 
 case ${1:-} in
@@ -31,13 +31,18 @@ case ${1:-} in
     configure-splash "$work/splash.tga" --no-cmdline
     # 画面のドライバーが替わると絵が消えるので、同じ絵を画面の形 (RGB565) にして、起動のたびに描き直す
     install -d "$lib"
-    LC_ALL=C perl -0777 -ne 'my @c = unpack("x18C*", $_); my $o = "";
-      for (my $i = 0; $i < @c; $i += 3) { $o .= pack("v", $c[$i+2] >> 3 << 11 | $c[$i+1] >> 2 << 5 | $c[$i] >> 3) }
-      binmode STDOUT; print $o' "$work/splash.tga" >"$lib/splash.raw"
+    gzip -dc "$dir/goodbye.tga.gz" >"$work/goodbye.tga"
+    for name in splash goodbye; do
+      LC_ALL=C perl -0777 -ne 'my @c = unpack("x18C*", $_); my $o = "";
+        for (my $i = 0; $i < @c; $i += 3) { $o .= pack("v", $c[$i+2] >> 3 << 11 | $c[$i+1] >> 2 << 5 | $c[$i] >> 3) }
+        binmode STDOUT; print $o' "$work/$name.tga" >"$lib/$name.raw"
+    done
     install -m 755 "$dir/draw-splash.sh" "$lib/draw-splash.sh"
-    install -m 644 "$dir/$unit" "/etc/systemd/system/$unit"
+    for unit in "${units[@]}"; do install -m 644 "$dir/$unit" "/etc/systemd/system/$unit"; done
     systemctl daemon-reload
-    systemctl enable "$unit"
+    systemctl enable hakoniwa-splash.service
+    # 動いていないと、止まるときの仕事をしない
+    systemctl enable --now hakoniwa-goodbye.service
     # 起動の設定は自分で書く。configure-splash は console=tty1 を外すだけなので、シリアルが
     # 無効な Pi では文字の出口がなくなり、起動の途中で止まる。見えない画面 tty3 を出口にする
     line=$(tr '\n' ' ' <"$boot/cmdline.txt" | sed -E "$clean; s/ ?\bconsole=tty1\b//g")
@@ -73,8 +78,8 @@ case ${1:-} in
       line=$(grep -nF "$mark" "$boot/config.txt" | head -1 | cut -d: -f1)
       sed -i "$((line - 2)),$((line + 1))d" "$boot/config.txt"
     fi
-    systemctl disable "$unit" || true
-    rm -rf "$lib" "/etc/systemd/system/$unit"
+    systemctl disable "${units[@]}" || true
+    rm -rf "$lib" "${units[@]/#//etc/systemd/system/}"
     systemctl daemon-reload
     rm -f /etc/initramfs-tools/hooks/splash-screen-hook.sh /lib/firmware/logo.tga
     update-initramfs -k all -u

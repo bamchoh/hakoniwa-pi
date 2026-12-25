@@ -49,7 +49,7 @@ cd ~/hakoniwa && sudo ./install-kiosk.sh                    # 更新も同じ。
 sudo raspi-config nonint enable_overlayfs && sudo reboot    # 保護を戻す
 ```
 
-起動中の文字の代わりに絵を出すには、保護を戻す前に `sudo ./install-splash.sh` も実行する。起動の設定 (`/boot/firmware/cmdline.txt` と `config.txt`) を書きかえ、元の姿を同じ場所の `*.before-splash` に残す。元に戻すのは `--uninstall`。起動しなくなったら、SD カードを PC に挿し、2 つのファイルを控えの中身に戻す。
+起動中と終了中の文字の代わりに絵を出すには、保護を戻す前に `sudo ./install-splash.sh` も実行する。起動の設定 (`/boot/firmware/cmdline.txt` と `config.txt`) を書きかえ、元の姿を同じ場所の `*.before-splash` に残す。元に戻すのは `--uninstall`。起動しなくなったら、SD カードを PC に挿し、2 つのファイルを控えの中身に戻す。
 
 Claude に話させるときは、[Claude Console](https://platform.claude.com/keys/api-keys) で作ったキーを SD カードに残らない所へ送り、導入のときに渡す。2 回目からは要らない。
 
