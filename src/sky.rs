@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use jiff::civil::Date;
 use serde_json::Value;
 
 use crate::world::Weather;
@@ -24,6 +25,27 @@ const STALE: f64 = 3. * 3600.;
 pub struct Now {
     pub weather: Weather,
     pub celsius: f32,
+    /// 今日からの予報。
+    pub days: [Option<Day>; 3],
+}
+
+/// 1 日の予報。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Day {
+    pub date: Date,
+    pub weather: Weather,
+    pub high: f32,
+    pub low: f32,
+    /// 雨や雪の降る確率 (%)。
+    pub chance: Option<u8>,
+}
+
+impl Now {
+    /// `today` の次の日の予報。
+    pub fn tomorrow(&self, today: Date) -> Option<Day> {
+        let next = today.tomorrow().ok()?;
+        self.days.into_iter().flatten().find(|d| d.date == next)
+    }
 }
 
 /// 「緯度 経度」を読む。くわしい場所を送らないように、約 10km の細かさに丸める。
@@ -46,6 +68,19 @@ fn read(reply: &Value) -> Option<Now> {
     Some(Now {
         weather: weather(current["weather_code"].as_u64()?)?,
         celsius: current["temperature_2m"].as_f64()? as f32,
+        // 予報だけ読めなくても、今の天気は使う
+        days: std::array::from_fn(|i| day(&reply["daily"], i)),
+    })
+}
+
+fn day(daily: &Value, i: usize) -> Option<Day> {
+    let number = |name: &str| daily[name][i].as_f64();
+    Some(Day {
+        date: daily["time"][i].as_str()?.parse().ok()?,
+        weather: weather(daily["weather_code"][i].as_u64()?)?,
+        high: number("temperature_2m_max")? as f32,
+        low: number("temperature_2m_min")? as f32,
+        chance: number("precipitation_probability_max").map(|v| v as u8),
     })
 }
 
@@ -109,7 +144,9 @@ impl Sky {
 
 fn ask((latitude, longitude): (f64, f64)) -> Result<Now, String> {
     let url = format!(
-        "{URL}?latitude={latitude:.1}&longitude={longitude:.1}&current=weather_code,temperature_2m"
+        "{URL}?latitude={latitude:.1}&longitude={longitude:.1}&current=weather_code,temperature_2m\
+        &daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max\
+        &forecast_days=3&timezone=auto"
     );
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -163,9 +200,38 @@ mod tests {
         let rain = Now {
             weather: Weather::Rain,
             celsius: 5.4,
+            days: [None; 3],
         };
         assert_eq!(read(&reply), Some(rain));
         assert_eq!(read(&json!({"error": true})), None);
+    }
+
+    #[test]
+    fn tomorrow_is_found_by_its_date() {
+        let reply = json!({
+            "current": {"weather_code": 0, "temperature_2m": 5.},
+            "daily": {
+                "time": ["2026-12-30", "2026-12-31", "2027-01-01"],
+                "weather_code": [0, 71, 63],
+                "temperature_2m_max": [9.6, 4.2, 8.],
+                "temperature_2m_min": [1., -1.4, 3.],
+                "precipitation_probability_max": [0, 85, null],
+            },
+        });
+        let now = read(&reply).unwrap();
+        let on = |text: &str| now.tomorrow(text.parse().unwrap());
+        let snow = Day {
+            date: "2026-12-31".parse().unwrap(),
+            weather: Weather::Snow,
+            high: 4.2,
+            low: -1.4,
+            chance: Some(85),
+        };
+        assert_eq!(on("2026-12-30"), Some(snow));
+        // 聞いた後に日付が変わっても、次の日を出す。年もまたぐ
+        let next = on("2026-12-31").unwrap();
+        assert_eq!((next.weather, next.chance), (Weather::Rain, None));
+        assert_eq!(on("2027-01-01"), None);
     }
 
     #[test]
@@ -176,6 +242,7 @@ mod tests {
         let now = Now {
             weather: Weather::Snow,
             celsius: -1.,
+            days: [None; 3],
         };
         tell.send(now).unwrap();
         assert_eq!(sky.now(10.), Some(now));

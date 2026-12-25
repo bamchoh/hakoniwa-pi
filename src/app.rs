@@ -20,7 +20,7 @@ use crate::{
     scene::{self, Scene},
     season::{date, festival, season},
     shell::{Input, Screen},
-    sky::Sky,
+    sky::{Day, Sky},
     sound::{Cue, Mood},
     speaker::Speaker,
     talk::{Director, Topic, accept, fallback, prompt},
@@ -281,6 +281,8 @@ impl App {
         let real = self.sky.as_mut().and_then(|sky| sky.now(now));
         self.world.real = real.map(|r| r.weather);
         self.celsius = real.map(|r| r.celsius);
+        let tomorrow = real.and_then(|r| r.tomorrow(date(clock.day)));
+        self.scene.forecast = tomorrow.map(|day| (day.weather, forecast(day)));
         let events = self.world.step((now - self.now) as f32, clock);
         self.now = now;
         if !events.is_empty() {
@@ -474,6 +476,30 @@ impl App {
     }
 }
 
+fn sky_name(weather: Weather) -> &'static str {
+    match weather {
+        Weather::Sunny => "晴れ",
+        Weather::Cloudy => "くもり",
+        Weather::Rain => "雨",
+        Weather::Snow => "雪",
+    }
+}
+
+/// あしたの予報。降る確率は 10% きざみ。
+fn forecast(day: Day) -> String {
+    let degrees = |v: f32| v.round() as i32;
+    let mut text = format!(
+        "あした {}  最高{}度 最低{}度",
+        sky_name(day.weather),
+        degrees(day.high),
+        degrees(day.low)
+    );
+    if let Some(chance) = day.chance {
+        text += &format!("  降水{}%", (u32::from(chance) + 5) / 10 * 10);
+    }
+    text
+}
+
 fn label(date: Date, hour: f32, weather: Weather) -> String {
     let weekday = match date.weekday() {
         Weekday::Monday => "月",
@@ -484,12 +510,7 @@ fn label(date: Date, hour: f32, weather: Weather) -> String {
         Weekday::Saturday => "土",
         Weekday::Sunday => "日",
     };
-    let sky = match weather {
-        Weather::Sunny => "晴れ",
-        Weather::Cloudy => "くもり",
-        Weather::Rain => "雨",
-        Weather::Snow => "雪",
-    };
+    let sky = sky_name(weather);
     let minutes = (hour * 60. + 0.01) as u32;
     let (h, m) = (minutes / 60, minutes % 60);
     format!(
@@ -664,6 +685,33 @@ mod tests {
             assert_eq!(said, 1, "{visit:?}");
             assert!(a.world.villagers.iter().any(|v| v.cheer > 0.));
         }
+    }
+
+    #[test]
+    fn tomorrow_is_shown_with_the_real_weather() {
+        let (tell, news) = std::sync::mpsc::channel();
+        let mut a = app(12.);
+        a.tick(0., at(12.));
+        assert_eq!(a.scene.forecast, None);
+        a.sky = Some(Sky::with(news));
+        let day = Day {
+            date: date(51),
+            weather: Weather::Rain,
+            high: 7.6,
+            low: -0.4,
+            chance: Some(84),
+        };
+        let now = crate::sky::Now {
+            weather: Weather::Sunny,
+            celsius: 5.,
+            days: [None, Some(day), None],
+        };
+        tell.send(now).unwrap();
+        a.tick(1., at(12.));
+        let text = "あした 雨  最高8度 最低0度  降水80%".to_string();
+        assert_eq!(a.scene.forecast, Some((Weather::Rain, text)));
+        a.tick(2., Clock { day: 51, hour: 0. });
+        assert_eq!(a.scene.forecast, None);
     }
 
     #[test]
@@ -898,6 +946,7 @@ mod tests {
         let now = crate::sky::Now {
             weather: Weather::Snow,
             celsius: -0.4,
+            days: [None; 3],
         };
         tell.send(now).unwrap();
         a.tick(0.1, at(12.));

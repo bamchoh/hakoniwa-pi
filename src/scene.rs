@@ -638,6 +638,8 @@ enum Moving {
         alpha: f32,
     },
     Clock(String, bool),
+    /// あしたの天気。
+    Forecast(Weather, String, bool),
     /// 音のボタン。真なら消している。
     Sound(bool),
     /// クジラ。`t` は来てからの秒数。
@@ -701,6 +703,7 @@ impl Moving {
             Moving::Moon(x) => around(*x, POND.1 + 8., 44., 24.),
             Moving::Twinkle { x, y, .. } => around(*x, *y, 14., 14.),
             Moving::Clock(..) => rect(24., 20., 760., 64.),
+            Moving::Forecast(..) => rect(24., 84., 760., 56.),
             Moving::Sound(_) => SOUND,
             Moving::Whale { x, .. } => rect(x - 130., SEA - 160., 260., 184.),
             Moving::Dolphin { x, y, .. } => around(*x, *y, 44., 44.),
@@ -864,6 +867,21 @@ impl Moving {
                     );
                 }
             }
+            Moving::Forecast(weather, text, night) => {
+                let hex = if *night { 0xe8eefc } else { 0xffffff };
+                let w = p.measure(22., Face::Regular, text) + 86.;
+                p.rect(rect(26., 88., w, 48.), 24., color(0x20405a, 0.28));
+                weather_mark(p, *weather, 56., 112.);
+                p.text(
+                    84.,
+                    96.,
+                    22.,
+                    Face::Regular,
+                    Align::Left,
+                    color(hex, 1.),
+                    text,
+                );
+            }
             Moving::Sound(muted) => {
                 let (x, y) = (SOUND.x + SOUND.w / 2., SOUND.y + SOUND.h / 2.);
                 let ink = color(0xffffff, if *muted { 0.65 } else { 1. });
@@ -942,6 +960,8 @@ pub struct Scene {
     pub card: Option<Card>,
     /// 左上に出す日付と時刻。
     pub label: String,
+    /// 左上の 2 段目に出す、あしたの天気。
+    pub forecast: Option<(Weather, String)>,
     /// 音を消しているか。`None` なら、ボタンを出さない。
     pub muted: Option<bool>,
 }
@@ -956,6 +976,7 @@ impl Default for Scene {
             light: [0.; 3],
             card: None,
             label: String::new(),
+            forecast: None,
             muted: None,
         }
     }
@@ -969,6 +990,43 @@ fn wave(seconds: f64, rate: f64, phase: f64) -> f32 {
 fn hash(i: u64) -> f32 {
     let v = i.wrapping_mul(0x9e37_79b9_7f4a_7c15);
     ((v ^ v >> 29).wrapping_mul(0xbf58_476d_1ce4_e5b9) >> 40) as f32 / (1u64 << 24) as f32
+}
+
+/// 予報の小さな絵。
+fn weather_mark(p: &mut Painter, weather: Weather, x: f32, y: f32) {
+    let cloud = |p: &mut Painter, y: f32, hex: u32| {
+        for (dx, dy, r) in [(-7., 2., 6.5), (0., -3., 8.5), (8., 2., 6.)] {
+            p.circle(x + dx, y + dy, r, color(hex, 1.));
+        }
+        p.pills(&[rect(x - 13., y - 1., 27., 9.5)], color(hex, 1.));
+    };
+    match weather {
+        Weather::Sunny => {
+            for i in 0..8 {
+                let (s, k) = (i as f32 / 8. * std::f32::consts::TAU).sin_cos();
+                let line = [(x + k * 11.5, y + s * 11.5), (x + k * 15.5, y + s * 15.5)];
+                p.lines(&line, 2.6, color(0xffd45a, 1.));
+            }
+            p.circle(x, y, 8.5, color(0xffd45a, 1.));
+        }
+        Weather::Cloudy => cloud(p, y, 0xf2f6fa),
+        Weather::Rain => {
+            cloud(p, y - 4., 0xdfe8f0);
+            for dx in [-7., 1., 9.] {
+                p.lines(
+                    &[(x + dx, y + 7.), (x + dx - 3., y + 14.)],
+                    2.4,
+                    color(0x9ad4f8, 1.),
+                );
+            }
+        }
+        Weather::Snow => {
+            cloud(p, y - 4., 0xdfe8f0);
+            for (dx, dy) in [(-7., 9.), (1., 13.), (9., 9.)] {
+                p.circle(x + dx, y + dy, 2.4, color(0xffffff, 1.));
+            }
+        }
+    }
 }
 
 fn whale(p: &mut Painter, x: f32, t: f32, light: Light) {
@@ -1435,6 +1493,8 @@ impl Scene {
             }
         }
         list.push(Moving::Clock(self.label.clone(), night));
+        let ahead = self.forecast.clone();
+        list.extend(ahead.map(|(weather, text)| Moving::Forecast(weather, text, night)));
         list.extend(self.muted.map(Moving::Sound));
         let bubbles = world.villagers.iter();
         let mut bubbles: Vec<_> = bubbles
@@ -1714,6 +1774,38 @@ mod tests {
                 assert!(partial.0.data() == plain, "{visit:?} leaves nothing");
             }
         }
+    }
+
+    #[test]
+    fn the_forecast_fits_and_changes() {
+        let w = world(12., Weather::Cloudy);
+        let mut plain = Canvas::new();
+        plain.draw(&mut Scene::default(), &w, 0., true);
+        let (mut s, mut partial, mut seen) = (Scene::default(), Canvas::new(), vec![]);
+        partial.draw(&mut s, &w, 0., true);
+        for weather in [
+            Weather::Sunny,
+            Weather::Cloudy,
+            Weather::Rain,
+            Weather::Snow,
+        ] {
+            // いちばん長くなる文
+            let text = "あした くもり  最高-10度 最低-10度  降水100%".to_string();
+            s.forecast = Some((weather, text));
+            partial.draw(&mut s, &w, 0., false);
+            let mut whole = Canvas::new();
+            let mut fresh = Scene {
+                forecast: s.forecast.clone(),
+                ..Scene::default()
+            };
+            whole.draw(&mut fresh, &w, 0., true);
+            assert!(partial.0.data() == whole.0.data(), "{weather:?}");
+            assert!(!seen.contains(&whole.0.data().to_vec()));
+            seen.push(whole.0.data().to_vec());
+        }
+        s.forecast = None;
+        partial.draw(&mut s, &w, 0., false);
+        assert!(partial.0.data() == plain.0.data());
     }
 
     #[test]
