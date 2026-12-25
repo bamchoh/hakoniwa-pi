@@ -217,6 +217,7 @@ impl App {
             weather: self.world.weather,
             season: season(clock.day),
             festival: festival(clock.day),
+            guest: self.world.guest.map(|g| g.visit),
             muted: self.memory.muted,
         }
     }

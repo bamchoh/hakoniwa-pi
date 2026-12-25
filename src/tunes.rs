@@ -1,6 +1,6 @@
 //! 島のための曲。どれもこの島だけの、短い曲。
 //!
-//! 1 小節は 8 つに分かれる。`.` は、前の音をのばすか、休む。
+//! 1 小節は 8 つに分かれる。`#` は半音上げる。`.` は、前の音をのばすか、休む。
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tune {
@@ -9,7 +9,22 @@ pub enum Tune {
     Evening,
     Night,
     Rain,
+    // 行事
+    NewYear,
+    Setsubun,
+    Valentine,
+    Dolls,
+    Blossoms,
+    Carps,
+    Stars,
+    Fireworks,
+    Moon,
+    Halloween,
     Christmas,
+    // お客さん
+    Birds,
+    Whale,
+    Dolphins,
 }
 
 pub struct Score {
@@ -26,13 +41,26 @@ pub struct Score {
 pub type Bars = Vec<(Vec<i32>, [Option<i32>; 8])>;
 
 impl Tune {
-    pub const ALL: [Tune; 6] = [
+    pub const ALL: [Tune; 19] = [
         Tune::Morning,
         Tune::Day,
         Tune::Evening,
         Tune::Night,
         Tune::Rain,
         Tune::Christmas,
+        Tune::NewYear,
+        Tune::Setsubun,
+        Tune::Valentine,
+        Tune::Dolls,
+        Tune::Blossoms,
+        Tune::Carps,
+        Tune::Stars,
+        Tune::Fireworks,
+        Tune::Moon,
+        Tune::Halloween,
+        Tune::Birds,
+        Tune::Whale,
+        Tune::Dolphins,
     ];
 
     pub fn score(self) -> Score {
@@ -87,6 +115,84 @@ impl Tune {
                     a5 . a5 g5 e5 . c5 . | g5 . e5 . b4 . . . | a4 . c5 . f5 . a5 . | g5 . e5 . . . . . |
                     f5 . f5 e5 d5 . a4 . | d5 . f5 . a5 . . . | g5 . d5 . f5 . b4 . | c5 . . . c5 . . .",
             },
+            Tune::NewYear => Score {
+                tempo: 80.,
+                shift: 0,
+                chords: "Am F Em Am Dm F Em Am",
+                melody: "e5 . f5 e5 c5 . b4 . | a4 . c5 . f5 . e5 . | b4 . e5 . b4 c5 b4 . | a4 . . . e5 . . . | f5 . a5 . f5 e5 c5 . | a4 . c5 e5 f5 . . . | e5 . c5 b4 . . e5 . | a4 . . . . . . .",
+            },
+            Tune::Setsubun => Score {
+                tempo: 126.,
+                shift: 0,
+                chords: "C C F G Am F G C",
+                melody: "c5 c5 e5 . g5 . e5 . | g5 e5 c5 . g4 . . . | a4 a4 c5 . f5 . c5 . | d5 . b4 d5 g5 . . . | a5 . e5 . c5 . e5 . | f5 f5 a5 . f5 . c5 . | d5 d5 g5 . d5 . b4 . | c5 . . c5 c5 . . .",
+            },
+            Tune::Valentine => Score {
+                tempo: 88.,
+                shift: 0,
+                chords: "CM7 Am Dm G Em Am Dm G CM7 FM7 Em Am FM7 G C C",
+                melody: "e5 . . d5 e5 . g5 . | e5 . c5 . a4 . . . | f5 . . e5 f5 . a5 . | g5 . d5 . b4 . . . | g5 . . e5 b4 . e5 . | c5 . e5 . a5 . . . | f5 . e5 . d5 . a4 . | b4 . d5 . g5 . . . | b5 . . g5 e5 . g5 . | a5 . e5 . c5 . . . | b4 . e5 . g5 . e5 . | a4 . c5 . e5 . . . | a5 . g5 . f5 . e5 . | d5 . g5 . b4 . d5 . | c5 . . . . . . . | . . . . . . . .",
+            },
+            Tune::Dolls => Score {
+                tempo: 84.,
+                shift: 5,
+                chords: "Am Am Dm Em F Dm Em Am",
+                melody: "a4 . b4 . c5 . e5 . | c5 . b4 . a4 . . . | f5 . e5 f5 a5 . f5 . | e5 . c5 . b4 . . . | a4 . c5 . f5 . e5 . | f5 . a5 . f5 . e5 . | b4 . c5 . e5 . b4 . | a4 . . . . . . .",
+            },
+            Tune::Blossoms => Score {
+                tempo: 96.,
+                shift: 2,
+                chords: "C Am F G C Em F G Am Em F C Dm G C C",
+                melody: "e5 . g5 . a5 . g5 . | e5 . d5 e5 c5 . . . | a4 . c5 . d5 . c5 . | d5 . . e5 d5 . . . | e5 . g5 . c6 . a5 . | g5 . e5 . d5 . . . | c5 . d5 . a5 . g5 . | g5 . . . d5 . . . | c6 . a5 . e5 . a5 . | g5 . . e5 d5 . e5 . | c5 . a4 . c5 . d5 . | e5 . . . g5 . . . | a5 . g5 . d5 . e5 . | d5 . g5 . d5 . a4 . | c5 . . . . . . . | . . . . . . . .",
+            },
+            Tune::Carps => Score {
+                tempo: 116.,
+                shift: 0,
+                chords: "C F C G Am F G C",
+                melody: "g4 . c5 . e5 . g5 . | a5 . . g5 f5 . a5 . | g5 . e5 . c5 . e5 . | d5 . . . g4 . . . | a4 . c5 . e5 . a5 . | c6 . . a5 f5 . a5 . | g5 . b5 . d5 . g5 . | c5 . . . c5 . . .",
+            },
+            Tune::Stars => Score {
+                tempo: 72.,
+                shift: 4,
+                chords: "CM7 Em FM7 G Am FM7 G CM7",
+                melody: "g5 . . e5 b5 . . . | g5 . . . e5 . b4 . | a5 . . e5 c5 . . . | d5 . . . g5 . . . | c6 . . a5 e5 . . . | a5 . g5 . e5 . c5 . | b4 . d5 . g5 . b5 . | c6 . . . . . . .",
+            },
+            Tune::Fireworks => Score {
+                tempo: 112.,
+                shift: 0,
+                chords: "Am Am Dm Am Em Am Em Am",
+                melody: "a4 . a4 c5 d5 . e5 . | e5 . d5 c5 a4 . . . | d5 . d5 e5 a5 . e5 . | c5 d5 e5 . e5 . . . | g5 . e5 . d5 e5 g5 . | a5 . e5 d5 c5 . a4 . | b4 . d5 . e5 d5 b4 . | a4 . . a4 a4 . . .",
+            },
+            Tune::Moon => Score {
+                tempo: 60.,
+                shift: -2,
+                chords: "Am F Em Am F Dm Em Am",
+                melody: "e5 . . . f5 . e5 . | c5 . . . a4 . . . | b4 . . c5 e5 . . . | a4 . . . . . . . | a5 . . . f5 . e5 . | f5 . . e5 a4 . . . | b4 . . . c5 . b4 . | a4 . . . . . . .",
+            },
+            Tune::Halloween => Score {
+                tempo: 104.,
+                shift: -2,
+                chords: "Am Am Dm E Am F E Am",
+                melody: "a4 . c5 . e5 . c5 . | a5 . g#5 . e5 . . . | d5 . f5 . a5 . f5 . | e5 . g#4 . b4 . . . | a4 c5 e5 . d#5 . e5 . | c5 . a4 . f5 . . . | e5 . d5 . b4 . g#4 . | a4 . . . a4 . . .",
+            },
+            Tune::Birds => Score {
+                tempo: 80.,
+                shift: 0,
+                chords: "F C Dm Am F C G C",
+                melody: "c5 . . f5 a5 . . . | g5 . . e5 c5 . . . | d5 . . f5 a5 . . . | c6 . . a5 e5 . . . | a5 . . c6 a5 . f5 . | g5 . . . e5 . c5 . | d5 . . g5 b4 . . . | c5 . . . . . . .",
+            },
+            Tune::Whale => Score {
+                tempo: 72.,
+                shift: -3,
+                chords: "CM7 FM7 Am G FM7 Em Dm C",
+                melody: "g4 . . . e5 . . . | c5 . . . . . a4 . | e5 . . . c5 . . . | d5 . . . . . . . | a4 . . . e5 . . . | b4 . . . . . g4 . | d5 . . . f5 . . . | e5 . . . . . . .",
+            },
+            Tune::Dolphins => Score {
+                tempo: 132.,
+                shift: 2,
+                chords: "C F C G Am F G C",
+                melody: "c5 e5 g5 . c6 . g5 . | a5 . f5 a5 c6 . . . | g5 . e5 g5 e5 . c5 . | d5 g5 b5 . g5 . . . | a5 . e5 a5 c6 . a5 . | f5 a5 c6 . a5 . f5 . | g5 . d5 g5 b5 . g5 . | c6 . . . c5 . . .",
+            },
         }
     }
 }
@@ -124,8 +230,9 @@ fn step(letter: char) -> i32 {
 fn note(text: &str) -> Option<i32> {
     let mut chars = text.chars();
     let letter = chars.next().filter(|c| *c != '.')?;
-    let octave = chars.next()?.to_digit(10)? as i32;
-    Some(12 * (octave + 1) + step(letter))
+    let sharp = text.contains('#');
+    let octave = chars.find(|c| *c != '#')?.to_digit(10)? as i32;
+    Some(12 * (octave + 1) + step(letter) + i32::from(sharp))
 }
 
 /// 低い方のドの辺りからの、和音の音。
@@ -160,6 +267,10 @@ mod tests {
             }
             let bars = score.bars();
             assert_eq!(bars.len(), chords);
+            let written = score.melody.split_whitespace();
+            let written = written.filter(|w| !matches!(*w, "." | "|")).count();
+            let read = bars.iter().flat_map(|b| b.1).flatten().count();
+            assert_eq!(read, written, "{tune:?}");
             for (i, (chord, bar)) in bars.iter().enumerate() {
                 assert!(bar.iter().flatten().all(|n| (55..=90).contains(n)));
                 // 小節の頭の音は、和音からはずれない
@@ -173,8 +284,8 @@ mod tests {
     #[test]
     fn names_become_numbers() {
         assert_eq!(
-            [note("c4"), note("a4"), note(".")],
-            [Some(60), Some(69), None]
+            [note("c4"), note("a4"), note("g#4"), note(".")],
+            [Some(60), Some(69), Some(68), None]
         );
         assert_eq!(chord("Am"), [45, 48, 52]);
         assert_eq!(chord("CM7"), [48, 52, 55, 59]);

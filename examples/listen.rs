@@ -58,6 +58,22 @@ fn main() {
     }
     write(&folder.join("music.wav"), &music);
 
+    // 行事とお客さんの曲を、1 つずつ
+    let festivals = Festival::ALL.map(|f| (Some(f), None));
+    let guests = Visit::ALL.map(|v| (None, Some(v)));
+    for (festival, guest) in festivals.into_iter().chain(guests) {
+        let mut mixer = Mixer::new(1);
+        mixer.set(Mood {
+            festival,
+            guest,
+            ..Mood::default()
+        });
+        let mut tune = vec![];
+        mixer.render(RATE as usize * 20, &mut tune);
+        let name = festival.map_or_else(|| format!("{:?}", guest.unwrap()), |f| format!("{f:?}"));
+        write(&folder.join(format!("{name}.wav")), &tune);
+    }
+
     let mut effects = vec![];
     let mut mixer = Mixer::new(1);
     mixer.set(Mood {

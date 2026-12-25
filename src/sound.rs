@@ -35,6 +35,8 @@ pub struct Mood {
     pub weather: Weather,
     pub season: Season,
     pub festival: Option<Festival>,
+    /// 今来ているお客さん。
+    pub guest: Option<Visit>,
     pub muted: bool,
 }
 
@@ -45,6 +47,7 @@ impl Default for Mood {
             weather: Weather::Sunny,
             season: Season::Spring,
             festival: None,
+            guest: None,
             muted: false,
         }
     }
@@ -61,6 +64,14 @@ impl Mood {
         if self.hushed() {
             return vec![];
         }
+        // お客さんは短い間しかいないので、その曲だけにする
+        if let Some(visit) = self.guest {
+            return vec![match visit {
+                Visit::Birds => Tune::Birds,
+                Visit::Whale => Tune::Whale,
+                Visit::Dolphins => Tune::Dolphins,
+            }];
+        }
         let own = match self.hour {
             h if h < 10. => Tune::Morning,
             h if h < 16. => Tune::Day,
@@ -68,13 +79,59 @@ impl Mood {
             _ => Tune::Night,
         };
         let mut list = vec![own];
-        if self.festival == Some(Festival::Christmas) {
-            list.insert(0, Tune::Christmas);
+        if let Some(festival) = self.festival {
+            list.insert(0, song(festival));
         }
         if self.weather == Weather::Rain {
             list.insert(0, Tune::Rain);
         }
         list
+    }
+}
+
+fn song(festival: Festival) -> Tune {
+    match festival {
+        Festival::NewYear => Tune::NewYear,
+        Festival::Setsubun => Tune::Setsubun,
+        Festival::Valentine => Tune::Valentine,
+        Festival::Dolls => Tune::Dolls,
+        Festival::Blossoms => Tune::Blossoms,
+        Festival::Carps => Tune::Carps,
+        Festival::Stars => Tune::Stars,
+        Festival::Fireworks => Tune::Fireworks,
+        Festival::Moon => Tune::Moon,
+        Festival::Halloween => Tune::Halloween,
+        Festival::Christmas => Tune::Christmas,
+    }
+}
+
+/// メロディーの音色、小さくなる速さ、大きさ。
+fn lead(tune: Tune) -> (Timbre, f32, f32) {
+    use Timbre::{Bell, Flute, Koto, Pad, Wood};
+    match tune {
+        Tune::Rain => (Wood, 0.3, 0.13),
+        Tune::Day | Tune::Setsubun | Tune::Carps | Tune::Halloween => (Wood, 0.38, 0.13),
+        Tune::Night | Tune::Evening | Tune::Stars => (Bell, 1.1, 0.085),
+        Tune::NewYear | Tune::Dolls | Tune::Blossoms | Tune::Moon => (Koto, 0.7, 0.11),
+        Tune::Fireworks | Tune::Birds => (Flute, 0.4, 0.1),
+        Tune::Whale => (Pad, 1.3, 0.12),
+        Tune::Morning | Tune::Christmas | Tune::Valentine | Tune::Dolphins => (Bell, 0.7, 0.095),
+    }
+}
+
+/// 太鼓を打つ所と強さ。`x` は強く、`o` は弱く。
+fn drum(tune: Tune, i: usize) -> f32 {
+    let beats = match tune {
+        Tune::Fireworks => "x..ox.o.",
+        Tune::Setsubun => "x...x.o.",
+        Tune::Carps => "x...o...",
+        Tune::Halloween => "o..o..o.",
+        _ => return 0.,
+    };
+    match beats.as_bytes()[i] {
+        b'x' => 0.26,
+        b'o' => 0.14,
+        _ => 0.,
     }
 }
 
@@ -86,6 +143,10 @@ enum Timbre {
     Wood,
     /// やわらかくのびる音。
     Pad,
+    /// 箏のような、はじく音。
+    Koto,
+    /// 笛。
+    Flute,
     /// 風や水。
     Air,
     /// 鈴。
@@ -182,6 +243,12 @@ impl Voice {
             Timbre::Bell => wave(1.) + 0.35 * e * wave(4.) + 0.12 * e * e * wave(9.),
             Timbre::Wood => wave(1.) + 0.3 * e * e * wave(3.),
             Timbre::Pad => 0.8 * wave(1.) + 0.2 * wave(2.),
+            Timbre::Koto => wave(1.) + 0.5 * e * wave(2.) + 0.35 * e * e * wave(3.),
+            Timbre::Flute => {
+                // 息のゆれ
+                let sway = 1. + 0.12 * (self.age * 5.5 * TAU).sin();
+                (0.85 * wave(1.) + 0.15 * wave(2.) + 0.03 * noise) * sway
+            }
             Timbre::Air => {
                 // 高さを、ざらつきの細かさに使う
                 let open = (self.pitch * TAU * STEP).min(1.);
@@ -402,7 +469,7 @@ impl Mixer {
 
     /// 音楽を 8 分音符 1 つ分進める。
     fn step(&mut self) {
-        use Timbre::{Bell, Pad, Sleigh, Wood};
+        use Timbre::{Air, Flute, Pad, Sleigh, Wood};
         let wanted = self.mood.tunes();
         let p = &mut self.player;
         // 曲が合わなくなったら、小節の切れ目で終わる
@@ -412,7 +479,9 @@ impl Mixer {
             let over = p.step >= bars.len() * 8 * if bars.len() > 8 { 1 } else { 2 };
             if over || !wanted.contains(tune) {
                 p.playing = None;
-                p.wait = if over { 14. } else { 3. };
+                // お客さんが帰る前に、曲を始める
+                let rest = if over { 14. } else { 3. };
+                p.wait = if self.mood.guest.is_some() { 0.5 } else { rest };
                 return;
             }
         }
@@ -432,20 +501,25 @@ impl Mixer {
         let i = p.step % 8;
         let mut notes = vec![];
         if let Some(n) = bar[i] {
-            let (timbre, decay, gain) = match tune {
-                Tune::Rain => (Wood, 0.3, 0.13),
-                Tune::Day => (Wood, 0.38, 0.13),
-                Tune::Night | Tune::Evening => (Bell, 1.1, 0.085),
-                _ => (Bell, 0.7, 0.095),
+            let (timbre, decay, gain) = lead(tune);
+            let attack = match timbre {
+                Pad => 0.12,
+                Flute => 0.04,
+                _ => 0.003,
             };
             notes.push(Note {
+                attack,
                 pan: 0.15,
                 ..tone(timbre, 0., hz(n), decay, gain)
             });
         }
         if i == 0 {
             notes.push(tone(Pad, 0., hz(chord[0]), 0.7, 0.1));
-            if matches!(tune, Tune::Night | Tune::Evening | Tune::Rain) {
+            let calm = matches!(
+                tune,
+                Tune::Night | Tune::Evening | Tune::Rain | Tune::Stars | Tune::Whale | Tune::Birds
+            );
+            if calm {
                 notes.extend(chord.iter().map(|n| Note {
                     attack: 0.5,
                     ..tone(Pad, 0., hz(n + 12), 1.3, 0.028)
@@ -463,6 +537,15 @@ impl Mixer {
         if tune == Tune::Christmas && i.is_multiple_of(2) {
             let gain = if i.is_multiple_of(4) { 0.06 } else { 0.035 };
             notes.push(tone(Sleigh, 0., 5200., 0.05, gain));
+        }
+        let hit = drum(tune, i);
+        if hit > 0. {
+            notes.push(Note {
+                to: 68.,
+                glide: 0.1,
+                ..tone(Wood, 0., 135., 0.17, hit)
+            });
+            notes.push(tone(Air, 0., 1200., 0.015, hit * 0.5));
         }
         p.step += 1;
         p.wait = 30. / tune.score().tempo;
@@ -654,6 +737,76 @@ mod tests {
         assert_eq!(mood.tunes(), [Tune::Christmas, Tune::Day]);
         mood.weather = Weather::Rain;
         assert_eq!(mood.tunes(), [Tune::Rain, Tune::Christmas, Tune::Day]);
+    }
+
+    #[test]
+    fn every_festival_and_guest_has_its_own_tune() {
+        let mut seen = HashSet::new();
+        for festival in Festival::ALL {
+            let mood = Mood {
+                festival: Some(festival),
+                ..at(12.)
+            };
+            assert_eq!(mood.tunes()[1..], [Tune::Day]);
+            assert!(seen.insert(mood.tunes()[0]), "{festival:?}");
+        }
+        for visit in Visit::ALL {
+            let mood = Mood {
+                festival: Some(Festival::Christmas),
+                guest: Some(visit),
+                ..at(12.)
+            };
+            assert_eq!(mood.tunes().len(), 1);
+            assert!(seen.insert(mood.tunes()[0]), "{visit:?}");
+            // 夜ふけは、お客さんが来ても静かに
+            assert_eq!(Mood { hour: 23., ..mood }.tunes(), []);
+        }
+    }
+
+    #[test]
+    fn a_guest_is_greeted_with_music_before_it_leaves() {
+        for visit in Visit::ALL {
+            let mut m = Mixer::new(1);
+            m.set(at(20.));
+            run(&mut m, 6.);
+            let mood = Mood {
+                guest: Some(visit),
+                ..at(20.)
+            };
+            m.set(mood);
+            run(&mut m, 6.);
+            let now = m.player.playing.as_ref().map(|p| p.0);
+            assert_eq!(now, Some(mood.tunes()[0]), "{visit:?}");
+            m.set(at(20.));
+            run(&mut m, 9.);
+            let now = m.player.playing.as_ref().map(|p| p.0);
+            assert_eq!(now, Some(Tune::Night), "{visit:?}");
+        }
+    }
+
+    #[test]
+    fn every_tune_is_about_as_loud_as_the_day() {
+        let level = |mood: Mood| {
+            let mut m = Mixer::new(1);
+            m.set(mood);
+            run(&mut m, 2.);
+            let out = run(&mut m, 14.);
+            assert!(out.iter().all(|v| v.abs() < 29_000));
+            loud(&out)
+        };
+        let day = level(at(12.));
+        let festivals = Festival::ALL.map(|f| (Some(f), None));
+        let guests = Visit::ALL.map(|v| (None, Some(v)));
+        for (festival, guest) in festivals.into_iter().chain(guests) {
+            let mood = Mood {
+                festival,
+                guest,
+                ..at(12.)
+            };
+            let ratio = level(mood) / day;
+            println!("{:?} {ratio:.2}", mood.tunes()[0]);
+            assert!((0.55..1.6).contains(&ratio), "{:?} {ratio}", mood.tunes());
+        }
     }
 
     #[test]
