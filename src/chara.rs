@@ -5,7 +5,7 @@ use crate::{
     paint::{self, Align, Painter, Rect, color, mix, rect},
     play::Play,
     season::Festival,
-    villager::{Action, Gear, Villager, Who},
+    villager::{Action, Catch, Gear, Villager, Who},
     world::World,
 };
 
@@ -26,7 +26,12 @@ pub struct Pose {
     talk: bool,
     /// 畑ですること。0 水やり、1 くわ、2 収穫。
     chore: u8,
+    /// 釣りの山場と、始まってからのコマ数。
+    catch: Option<(Catch, u8)>,
 }
+
+/// 釣りの山場の、1 秒のコマ数。
+const CATCH_RATE: f32 = 15.;
 
 /// 1 周期のコマ数。
 const BEATS: u8 = 24;
@@ -99,6 +104,10 @@ impl Pose {
             } else {
                 0
             },
+            catch: v.catch.map(|catch| {
+                let t = (catch.seconds() - v.left).max(0.);
+                (catch, (t * CATCH_RATE) as u8)
+            }),
         }
     }
 
@@ -120,7 +129,7 @@ impl Pose {
     pub fn bounds(&self) -> Rect {
         let (x, y) = (self.x, self.y);
         match self.action {
-            Action::Fish => rect(x - 64., y - 170., 272., 226.),
+            Action::Fish => rect(x - 64., y - 176., 304., 252.),
             Action::Nap => rect(x - 64., y - 170., 150., 184.),
             Action::Play(Play::Swing) => rect(x - 134., y - 204., 268., 222.),
             Action::Play(_) | Action::Farm => rect(x - 80., y - 194., 160., 216.),
@@ -153,6 +162,13 @@ impl Pose {
                 Action::Play(Play::Music) => 3.,
                 _ => 0.,
             };
+        let hop = match self.catch {
+            // 釣れて、とびはねる
+            Some((Catch::Landed(_), i)) if i > 10 && i < 55 => {
+                (f32::from(i) / CATCH_RATE * 6.).sin().abs() * 10.
+            }
+            _ => hop,
+        };
         // 息をするように、ほんの少し伸び縮みする
         let breath = if walk { 0. } else { sway * 1.2 };
         let (mut x, ground) = (self.x, self.y);
@@ -173,7 +189,12 @@ impl Pose {
             p.polygon(&ellipse(x, ground + 2., 54., 14.), c(0x7cb8dc));
             p.polygon(&ellipse(x - 6., ground, 38., 8.), c(0xa4d4ee));
         }
-        let sink = if nap { 12. } else { 0. };
+        let sink = match self.catch {
+            _ if nap => 12.,
+            // がっかりして、うなだれる
+            Some((Catch::Escaped, i)) => (f32::from(i) * 0.5).min(7.),
+            _ => 0.,
+        };
         let head = y - 68. - breath + sink;
 
         if self.action != Action::Play(Play::Swing) {
@@ -337,6 +358,9 @@ impl Pose {
             p.polygon(&ellipse(x + dx, y + dy, 8., 9.), arm);
         };
         match self.action {
+            Action::Fish if let Some((catch, i)) = self.catch => {
+                self.catching(catch, f32::from(i) / CATCH_RATE, p, light, (x, y));
+            }
             Action::Fish => {
                 let (fx, fy) = float(self.who);
                 let bob = sway * 1.5;
@@ -478,6 +502,97 @@ impl Pose {
 }
 
 impl Pose {
+    /// 魚がかかってから、釣り上げるか逃げられるまで。`t` は始まってからの秒数。
+    fn catching(&self, catch: Catch, t: f32, p: &mut Painter, light: Light, (x, y): (f32, f32)) {
+        let c = |hex: u32| color(lit(hex, light), 1.);
+        let Look { fur, accent, .. } = look(self.who);
+        let coat = self.gear == Gear::Raincoat;
+        let arm = c(mix(if coat { accent } else { fur }, 0x3a2c28, 0.08));
+        let hand = |p: &mut Painter, dx: f32, dy: f32| {
+            p.polygon(&ellipse(x + dx, y + dy, 8., 9.), arm);
+        };
+        let (fx, fy) = float(self.who);
+        // うきのあった水面。とびはねても動かない
+        let water = (x + fx, self.y + fy);
+        let ripple = |p: &mut Painter, age: f32| {
+            let fade = (1. - age).clamp(0., 1.);
+            let r = 8. + 10. * age;
+            for from in [0., 180.] {
+                let ring = color(0xffffff, 0.6 * fade);
+                p.arc(water.0, water.1 + 3., r, 2., from, from + 180., ring);
+            }
+        };
+        let splash = |p: &mut Painter, age: f32| {
+            let fade = color(lit(0xd4eefa, light), (1. - age).clamp(0., 1.));
+            for (dx, up) in [(-13., 20.), (-5., 30.), (6., 28.), (14., 18.)] {
+                let rise = up * 4. * age * (1. - age);
+                p.circle(water.0 + dx * (0.5 + age), water.1 - rise, 3., fade);
+            }
+        };
+        let rod = c(0x9a6b42);
+        let string = color(lit(0xffffff, light), 0.8);
+        match catch {
+            Catch::Bite => {
+                let shake = (t * 26.).sin() * 2.5;
+                ripple(p, (t * 1.6).fract());
+                splash(p, (t * 1.3).fract());
+                // 竿がしなり、うきが沈む
+                let tip = (water.0 - 12., y - 66. + shake);
+                let mid = (x + 20. + (tip.0 - x - 20.) * 0.55, y - 76. + shake * 0.5);
+                p.lines(&[tip, (water.0 + shake, water.1 + 2.)], 1.6, string);
+                p.lines(&[(x + 20., y - 30.), mid, tip], 4., rod);
+                p.polygon(
+                    &ellipse(water.0 + shake, water.1 + 2., 4.5, 2.5),
+                    c(0xf25f4c),
+                );
+                hand(p, 20., -31. + shake * 0.4);
+                hand(p, 8., -25. + shake * 0.4);
+            }
+            Catch::Landed(kind) => {
+                // 竿は、わきに立てておく
+                p.lines(&[(x - 34., self.y), (x - 46., self.y - 92.)], 4., rod);
+                let k = (t / 0.7).min(1.);
+                if k < 1. {
+                    splash(p, k);
+                }
+                let rest = (x + 5., y - 31.);
+                let at = (
+                    water.0 + (rest.0 - water.0) * k,
+                    water.1 + (rest.1 - water.1) * k - 200. * k * (1. - k),
+                );
+                let flap = if k < 1. {
+                    -3.2 * (1. - k)
+                } else {
+                    (t * 9.).sin() * 0.12
+                };
+                fish(p, light, at, flap, kind);
+                hand(p, -19., -26.);
+                hand(p, 27., -26.);
+            }
+            Catch::Escaped => {
+                // 魚は一度はねて、水へもどる
+                let k = t / 0.9;
+                if k < 1. {
+                    splash(p, k);
+                    let at = (water.0 + 8. * k, water.1 - 170. * k * (1. - k));
+                    fish(p, light, at, -1.1 + 2.2 * k, 1);
+                } else if t < 2.4 {
+                    ripple(p, (t - 0.9) / 1.5);
+                }
+                // 糸は、だらりと下がる
+                let swing = (t * 3.).sin() * 6. * (1. - t / 6.).max(0.);
+                let tip = (water.0 - 22., y - 74.);
+                let end = (tip.0 + swing, tip.1 + 44.);
+                p.lines(&[tip, end], 1.4, string);
+                p.circle(end.0, end.1, 5., c(0xf25f4c));
+                p.circle(end.0, end.1 + 2.5, 3.4, c(0xffffff));
+                p.lines(&[(x + 20., y - 26.), tip], 4., rod);
+                hand(p, 20., -26.);
+                hand(p, 8., -20.);
+            }
+        }
+    }
+
     /// 遊びの手と道具。
     fn play(
         &self,
@@ -677,6 +792,41 @@ impl Pose {
             }
         }
     }
+}
+
+/// 魚。`turn` は傾き (ラジアン)。右が頭。
+fn fish(p: &mut Painter, light: Light, at: (f32, f32), turn: f32, kind: u8) {
+    let c = |hex: u32| color(lit(hex, light), 1.);
+    let (body, belly, size) = match kind {
+        0 => (0xf0705c, 0xffd8c8, 1.),
+        1 => (0x5f9fd8, 0xe2f2fc, 0.9),
+        2 => (0xf4c84a, 0xfff4cc, 0.8),
+        _ => (0x6fb488, 0xe4f6e2, 1.2),
+    };
+    let (s, k) = turn.sin_cos();
+    let put = |x: f32, y: f32| {
+        let (x, y) = (x * size, y * size);
+        (at.0 + x * k - y * s, at.1 + x * s + y * k)
+    };
+    let oval = |x: f32, y: f32, rx: f32, ry: f32| -> Vec<_> {
+        ellipse(x, y, rx, ry)
+            .into_iter()
+            .map(|(x, y)| put(x, y))
+            .collect()
+    };
+    let fin = c(mix(body, 0x3a2c28, 0.2));
+    p.polygon(&[put(-20., 0.), put(-36., -13.), put(-36., 13.)], fin);
+    p.polygon(&[put(-9., -10.), put(3., -20.), put(9., -9.)], fin);
+    p.polygon(&oval(0., 0., 25., 13.), c(body));
+    p.polygon(&oval(2., 5., 19., 6.5), c(belly));
+    if kind == 2 {
+        for x in [-10., 0.] {
+            p.lines(&[put(x, -11.), put(x, 3.)], 3., fin);
+        }
+    }
+    let eye = put(15., -3.);
+    p.circle(eye.0, eye.1, 3.6 * size, c(0xffffff));
+    p.circle(eye.0, eye.1, 2. * size, c(0x3a2c30));
 }
 
 /// 顔と衣装の見える、すきとおった傘。
@@ -958,13 +1108,15 @@ pub fn wrap(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::{
         paint::Fonts,
         world::{Clock, World},
     };
     use raden::{Image, PipelineRuntime, PixelFormat};
 
-    const FACES: [Face; 12] = [
+    const FACES: [Face; 13] = [
+        Face::Regret,
         Face::Normal,
         Face::Smile,
         Face::Laugh,
@@ -1094,6 +1246,32 @@ mod tests {
                 assert!(inside(&data, pose.bounds()), "{who:?} {face:?}");
                 assert!(!seen.contains(&data), "{who:?} {face:?}");
                 seen.push(data);
+            }
+        }
+    }
+
+    #[test]
+    fn the_catch_shows_and_fits() {
+        for who in Who::ALL {
+            let mut v = world().get(who).clone();
+            (v.pos, v.action) = ((900., 600.), Action::Fish);
+            let mut seen = vec![paint(|p| Pose::new(&v, 1.).draw(p, DAY))];
+            let all = (0..4)
+                .map(Catch::Landed)
+                .chain([Catch::Bite, Catch::Escaped]);
+            for catch in all {
+                v.catch = Some(catch);
+                for i in 0..12 {
+                    let t = i as f32 / 12. * catch.seconds();
+                    v.left = catch.seconds() - t;
+                    let pose = Pose::new(&v, f64::from(t));
+                    let data = paint(|p| pose.draw(p, DAY));
+                    assert!(inside(&data, pose.bounds()), "{who:?} {catch:?} {t}");
+                    if i == 8 {
+                        assert!(!seen.contains(&data), "{who:?} {catch:?}");
+                        seen.push(data);
+                    }
+                }
             }
         }
     }

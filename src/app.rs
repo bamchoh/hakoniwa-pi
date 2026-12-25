@@ -22,7 +22,7 @@ use crate::{
     talk::{Director, Topic, accept, fallback, prompt},
     villager::{Action, Who},
     voice::Voice,
-    world::{Clock, Weather, World},
+    world::{Clock, Event, EventKind, Weather, World},
 };
 
 /// 記憶を保存する間隔 (秒)。
@@ -174,6 +174,7 @@ impl App {
         self.now = now;
         if !events.is_empty() {
             events.iter().for_each(|e| self.memory.record(e));
+            events.iter().for_each(|e| self.cheer_or_sigh(e));
             self.remember_friends();
         }
         self.talk(now);
@@ -181,6 +182,19 @@ impl App {
         if now - self.saved >= SAVE {
             self.saved = now;
             self.save();
+        }
+    }
+
+    /// 釣れたときと逃げられたときは、その場で声が出る。
+    fn cheer_or_sigh(&mut self, event: &Event) {
+        let v = self.world.get(event.who);
+        if matches!(event.kind, EventKind::Fished(_))
+            && v.bubble.is_none()
+            && v.thinking == 0.
+            && let Some(catch) = v.catch
+        {
+            let line = catch.lines(event.who)[(self.now * 10.) as usize % 2];
+            self.world.say(event.who, line.into());
         }
     }
 
@@ -360,6 +374,7 @@ impl Screen for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::villager::Catch;
     use crate::{
         villager::Place,
         world::{Event, EventKind},
@@ -546,6 +561,39 @@ mod tests {
         }
         let left = a.world.villagers[0].left;
         assert!((left - 80.).abs() < 0.5, "{left}");
+    }
+
+    #[test]
+    fn a_catch_is_told_right_away() {
+        let mut a = app(9.);
+        a.world.fixed = Some(Weather::Sunny);
+        let mut told = 0;
+        for i in 0..200_000 {
+            let now = f64::from(i) * 0.1;
+            let quiet = a
+                .world
+                .villagers
+                .each_ref()
+                .map(|v| v.bubble.is_none() && v.thinking == 0.);
+            let before = a.world.villagers.each_ref().map(|v| v.catch);
+            a.tick(now, at(9.));
+            for v in &a.world.villagers {
+                let i = v.who as usize;
+                if let Some(catch) = v.catch
+                    && catch != Catch::Bite
+                    && before[i] == Some(Catch::Bite)
+                    && quiet[i]
+                {
+                    let text = v.bubble.as_ref().map(|b| b.text.as_str());
+                    assert!(
+                        text.is_some_and(|t| catch.lines(v.who).contains(&t)),
+                        "{text:?}"
+                    );
+                    told += 1;
+                }
+            }
+        }
+        assert!(told > 3, "{told}");
     }
 
     #[test]

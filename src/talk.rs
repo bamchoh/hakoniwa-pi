@@ -753,7 +753,7 @@ impl Director {
         let able: Vec<_> = world
             .villagers
             .iter()
-            .filter(|v| quiet(v.action) && !v.indoors())
+            .filter(|v| quiet(v.action) && !v.indoors() && v.catch.is_none())
             .collect();
         let i = (self.rng.next() * able.len() as f32) as usize;
         able.get(i).map(|v| Topic::Mutter(v.who))
@@ -764,7 +764,7 @@ impl Director {
 mod tests {
     use super::*;
     use crate::world::Clock;
-    use crate::{play::Play, season::Festival};
+    use crate::{play::Play, season::Festival, villager::Catch};
 
     const KINDS: [EventKind; 17] = [
         EventKind::Played(Play::Swing),
@@ -965,6 +965,19 @@ mod tests {
                 );
                 let page = accept(&Topic::Diary(who, 7), &raw, &[&told]);
                 assert_eq!(page, Some(raw), "{f:?} {who:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn fishing_lines_always_pass_accept() {
+        for who in Who::ALL {
+            for line in [Catch::Landed(0), Catch::Escaped]
+                .iter()
+                .flat_map(|c| c.lines(who))
+            {
+                let said = accept(&Topic::Mutter(who), line, &[]);
+                assert_eq!(said.as_deref(), Some(line), "{who:?}");
             }
         }
     }

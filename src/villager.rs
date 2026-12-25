@@ -49,6 +49,48 @@ pub enum Action {
     Play(Play),
 }
 
+/// 釣りの山場。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Catch {
+    /// 魚がかかった。
+    Bite,
+    /// 釣り上げた。魚の種類。
+    Landed(u8),
+    /// 逃げられた。
+    Escaped,
+}
+
+impl Catch {
+    /// その場面を見せる秒数。
+    pub const fn seconds(self) -> f32 {
+        match self {
+            Catch::Bite => 2.,
+            _ => 6.,
+        }
+    }
+
+    /// そのときのひとこと。すぐ言うので、言語モデルは使わない。
+    pub fn lines(self, who: Who) -> [&'static str; 2] {
+        let landed = matches!(self, Catch::Landed(_));
+        match (who, landed) {
+            (Who::Mochi, true) => ["やったも、つれたんだも。", "大きなお魚、うれしいんだも。"],
+            (Who::Mochi, false) => ["ああ、にげちゃったんだも。", "おさかな、またこんどだも。"],
+            (Who::Sora, true) => ["やったあ、つれたよ。", "見て見て、大きいよ。"],
+            (Who::Sora, false) => [
+                "ああっ、にげられちゃったよ。",
+                "ざんねん、もうちょっとだったね。",
+            ],
+            (Who::Tsumugi, true) => ["つれたにゃ、ごちそうにゃ。", "ふふん、じょうずにゃ。"],
+            (Who::Tsumugi, false) => ["にげられたにゃ。", "ごちそうが、行っちゃったにゃ。"],
+            (Who::Nami, true) => ["やりました、つれました。", "りっぱなお魚です。"],
+            (Who::Nami, false) => [
+                "ああ、にげられてしまいました。",
+                "ざんねんです、もう一度やります。",
+            ],
+        }
+    }
+}
+
 /// 0 で満ち足りていて、1 で一番つらい。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Needs {
@@ -101,12 +143,14 @@ pub struct Villager {
     pub thinking: f32,
     /// うれしいことがあって、喜んでいる残り時間 (秒)。
     pub cheer: f32,
+    /// 釣りの山場にいるとき。
+    pub catch: Option<Catch>,
     pub facing_left: bool,
     /// 今いる、または向かっている場所。
     pub place: Place,
     pub(crate) route: Vec<(f32, f32)>,
     pub(crate) plan: Action,
-    pub(crate) left: f32,
+    pub left: f32,
     pub(crate) last: Action,
     /// 最後にした遊び。
     pub(crate) played: Option<Play>,

@@ -1,6 +1,6 @@
-//! 住人の行動の一覧と、吹き出し、カードの見本を作る。 cargo run --example sheet FILE [wear|face|play]
+//! 住人の行動の一覧と、吹き出し、カードの見本を作る。 cargo run --example sheet FILE [wear|face|play|fish]
 //!
-//! `wear` は衣装と雨具、`face` は表情、`play` は遊びと畑仕事の見本になる。
+//! `wear` は衣装と雨具、`face` は表情、`play` は遊びと畑仕事、`fish` は釣りの見本になる。
 use hakoniwa::{
     card::Card,
     chara::{Bubbles, Pose, arrange},
@@ -9,7 +9,7 @@ use hakoniwa::{
     paint::{Fonts, Painter, color, rect},
     play::Play,
     season::Festival,
-    villager::{Action, Gear, Who},
+    villager::{Action, Catch, Gear, Who},
     world::{Clock, World},
 };
 use raden::{Image, PipelineRuntime, PixelFormat};
@@ -40,7 +40,7 @@ fn main() {
         }
     }
     let kind = std::env::args().nth(2);
-    if matches!(kind.as_deref(), Some("face" | "play")) {
+    if matches!(kind.as_deref(), Some("face" | "play" | "fish")) {
         p.rect(rect(0., 0., 1920., 1080.), 0., color(0x9ad57e, 1.));
         let faces = [
             Face::Normal,
@@ -54,14 +54,34 @@ fn main() {
             Face::Sleepy,
             Face::Worry,
             Face::Grumpy,
+            Face::Regret,
             Face::Asleep,
         ];
         for (row, who) in Who::ALL.into_iter().enumerate() {
             let mut v = world.get(who).clone();
             let y = 220. + row as f32 * 262.;
+            if kind.as_deref() == Some("fish") {
+                v.action = Action::Fish;
+                let scenes = [
+                    (None, 0.),
+                    (Some(Catch::Bite), 0.6),
+                    (Some(Catch::Landed(row as u8)), 0.35),
+                    (Some(Catch::Landed(row as u8)), 1.),
+                    (Some(Catch::Landed((row as u8 + 1) % 4)), 4.),
+                    (Some(Catch::Escaped), 0.4),
+                    (Some(Catch::Escaped), 3.),
+                ];
+                for (i, (catch, t)) in scenes.into_iter().enumerate() {
+                    v.pos = (90. + i as f32 * 262., y);
+                    v.catch = catch;
+                    v.left = catch.map_or(0., |c| c.seconds() - t);
+                    Pose::new(&v, 0.7 + f64::from(t)).draw(&mut p, [1.; 3]);
+                }
+                continue;
+            }
             if kind.as_deref() == Some("face") {
                 for (i, face) in faces.into_iter().enumerate() {
-                    v.pos = (90. + i as f32 * 158., y);
+                    v.pos = (90. + i as f32 * 145., y);
                     let mut pose = Pose::new(&v, 0.7);
                     pose.face = face;
                     pose.draw(&mut p, [1.; 3]);

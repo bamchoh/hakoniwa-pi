@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::play::Play;
 use crate::season::{Festival, festival};
-use crate::villager::{Action, Bubble, Needs, Place, Villager, Who};
+use crate::villager::{Action, Bubble, Catch, Needs, Place, Villager, Who};
 
 /// 歩く速さ (画素/秒)。
 pub const WALK: f32 = 42.;
@@ -259,6 +259,7 @@ impl World {
                 bubble: None,
                 thinking: 0.,
                 cheer: 0.,
+                catch: None,
                 facing_left: false,
                 place,
                 route: vec![],
@@ -476,9 +477,39 @@ impl World {
             return;
         }
         v.left -= dt;
-        if v.left <= 0. {
+        if v.left <= 0. && !self.fishing(who, kinds) {
             self.finish(who, kinds);
         }
+    }
+
+    /// 釣りを次の場面へ進める。まだ続けるなら true。
+    fn fishing(&mut self, who: Who, kinds: &mut Vec<(Who, EventKind)>) -> bool {
+        let v = self.get(who);
+        if v.plan != Action::Fish {
+            return false;
+        }
+        let catch = match v.catch {
+            None => Some(Catch::Bite),
+            Some(Catch::Bite) => {
+                let landed = self.rng.next() < 0.6;
+                kinds.push((who, EventKind::Fished(landed)));
+                Some(if landed {
+                    Catch::Landed((self.rng.next() * 4.) as u8 % 4)
+                } else {
+                    Catch::Escaped
+                })
+            }
+            Some(_) => None,
+        };
+        // 見せ場が終わったら、もう一度投げるか、やめる
+        let again = catch.is_some() || self.rng.next() < 0.5;
+        let wait = self.rng.between(50., 120.);
+        let v = self.edit(who);
+        v.catch = catch;
+        if again {
+            v.left = catch.map_or(wait, Catch::seconds);
+        }
+        again
     }
 
     /// 目的の場所に着いた。
@@ -488,6 +519,7 @@ impl World {
             let there = self.get(other);
             let free = there.route.is_empty()
                 && there.thinking == 0.
+                && there.catch.is_none()
                 && there.place == self.get(who).place
                 && !matches!(there.plan, Action::Sleep | Action::Nap | Action::Chat(_));
             if !free {
@@ -517,14 +549,14 @@ impl World {
         let plan = self.get(who).plan;
         let kind = match plan {
             Action::Nap => Some(EventKind::Napped),
-            Action::Fish => Some(EventKind::Fished(self.rng.next() < 0.6)),
             Action::Farm => Some(EventKind::Farmed),
             Action::Eat => Some(EventKind::Ate),
             Action::Sunbathe => Some(EventKind::Sunbathed),
             Action::Chat(other) => Some(EventKind::Chatted(other)),
             Action::Walk => Some(EventKind::Walked),
             Action::Play(play) => Some(EventKind::Played(play)),
-            Action::Idle | Action::Sleep => None,
+            // 釣りの結果は、そのたびに伝えてある
+            Action::Fish | Action::Idle | Action::Sleep => None,
         };
         kinds.extend(kind.map(|kind| (who, kind)));
         self.edit(who).last = plan;
@@ -574,7 +606,7 @@ impl World {
             let there = self.get(other);
             let busy = matches!(there.plan, Action::Sleep | Action::Nap | Action::Chat(_));
             // ブランコは 1 匹だけの場所
-            let busy = busy || there.place == Place::Swing;
+            let busy = busy || there.place == Place::Swing || there.catch.is_some();
             if other != who && !busy && there.route.is_empty() {
                 let close = f32::from(self.friendship[who as usize][other as usize]) / 400.;
                 list.push((Action::Chat(other), n.lonely * 0.7 + close));
@@ -626,7 +658,7 @@ impl World {
         };
         let (low, high) = match action {
             Action::Nap => (180., 420.),
-            Action::Fish => (100., 260.),
+            Action::Fish => (70., 170.),
             Action::Farm => (70., 160.),
             Action::Eat => (50., 90.),
             Action::Sunbathe => (120., 280.),
@@ -637,6 +669,7 @@ impl World {
         let left = self.rng.between(low, high);
         let v = self.edit(who);
         (v.plan, v.left, v.place) = (action, left, place);
+        v.catch = None;
         if action == Action::Idle && place == here && v.route.is_empty() {
             v.action = Action::Idle;
             return;
@@ -796,6 +829,51 @@ mod tests {
             w.step(0.1, at(15.));
         }
         assert!(w.villagers.iter().all(|v| v.cheer == 0.));
+    }
+
+    #[test]
+    fn fishing_has_a_bite_then_joy_or_regret() {
+        let mut w = World::new(at(8.), 4);
+        w.fixed = Some(Weather::Sunny);
+        let mut before = w.villagers.each_ref().map(|v| v.catch);
+        let (mut landed, mut escaped, mut again) = (0, 0, 0);
+        live(&mut w, 8., 10., |w, events| {
+            for e in events {
+                let EventKind::Fished(caught) = e.kind else {
+                    continue;
+                };
+                let v = w.get(e.who);
+                assert_eq!(before[e.who as usize], Some(Catch::Bite));
+                assert_eq!(v.action, Action::Fish);
+                assert!(v.left > 5., "{}", v.left);
+                if caught {
+                    assert!(matches!(v.catch, Some(Catch::Landed(_))));
+                    landed += 1;
+                } else {
+                    assert_eq!(v.catch, Some(Catch::Escaped));
+                    escaped += 1;
+                }
+            }
+            for v in &w.villagers {
+                assert!(
+                    v.catch.is_none() || v.action == Action::Fish,
+                    "{:?}",
+                    v.action
+                );
+                let done = matches!(
+                    before[v.who as usize],
+                    Some(Catch::Landed(_) | Catch::Escaped)
+                );
+                if done && v.catch.is_none() && v.action == Action::Fish {
+                    again += 1;
+                }
+                before[v.who as usize] = v.catch;
+            }
+        });
+        assert!(
+            landed > 3 && escaped > 1 && again > 1,
+            "{landed} {escaped} {again}"
+        );
     }
 
     #[test]

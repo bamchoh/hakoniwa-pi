@@ -4,7 +4,7 @@ use crate::{
     decor::star,
     paint::{Painter, color, mix},
     play::Play,
-    villager::{Action, Villager, Who},
+    villager::{Action, Catch, Villager, Who},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -25,6 +25,8 @@ pub enum Face {
     Sleepy,
     Worry,
     Grumpy,
+    /// 目をぎゅっとつぶって、残念がる。
+    Regret,
     Asleep,
 }
 
@@ -89,6 +91,12 @@ pub fn of(v: &Villager, seconds: f64) -> Face {
     }
     if v.thinking > 0. {
         return Face::Think;
+    }
+    match v.catch {
+        Some(Catch::Bite) => return Face::Surprise,
+        Some(Catch::Landed(_)) => return Face::Joy,
+        Some(Catch::Escaped) => return Face::Regret,
+        None => {}
     }
     if v.cheer > 0. {
         return Face::Joy;
@@ -173,6 +181,14 @@ pub fn draw(
         match face {
             Face::Asleep => arc(p, -4.),
             Face::Smile | Face::Laugh => arc(p, 6.),
+            Face::Regret => {
+                let line = [
+                    (ex + s * 5., ey - 5.),
+                    (ex - s * 4., ey),
+                    (ex + s * 5., ey + 5.),
+                ];
+                p.lines(&line, 2.8, ink);
+            }
             _ if blink => arc(p, -3.),
             Face::Joy => {
                 p.polygon(&ellipse(ex, ey, 5.8, 6.8), ink);
@@ -248,7 +264,9 @@ pub fn draw(
             p.polygon(&ellipse(nx, ny + 6., 4.5, 4.4), c(0xb8555a));
         } else {
             match face {
-                Face::Worry | Face::Grumpy => mouth(p, &[(-5., 7.), (0., 4.), (5., 7.)]),
+                Face::Worry | Face::Grumpy | Face::Regret => {
+                    mouth(p, &[(-5., 7.), (0., 4.), (5., 7.)])
+                }
                 Face::Focus => mouth(p, &[(-4., 4.), (0., 5.5), (4., 4.)]),
                 Face::Think => mouth(p, &[(0., 6.), (6., 4.5)]),
                 Face::Curious => p.polygon(&ellipse(nx, ny + 5.5, 2.8, 2.8), c(0xb8555a)),
@@ -281,6 +299,13 @@ pub fn draw(
                 ],
                 drop,
             );
+        }
+        Face::Regret => {
+            // どんより
+            for (a, long) in [(-9., 9.), (-2., 14.), (5., 10.)] {
+                let line = [(mx + a, my - 6.), (mx + a, my - 6. + long)];
+                p.lines(&line, 2.6, c(0x6f86bc));
+            }
         }
         Face::Grumpy => {
             for (a, b) in [(-5., 0.), (1., -4.), (5., 3.)] {
@@ -344,6 +369,16 @@ mod tests {
             v.action = action;
             assert_eq!(of(&v, 1.), face, "{action:?}");
         }
+        v.action = Action::Fish;
+        for (catch, face) in [
+            (Catch::Bite, Face::Surprise),
+            (Catch::Landed(0), Face::Joy),
+            (Catch::Escaped, Face::Regret),
+        ] {
+            v.catch = Some(catch);
+            assert_eq!(of(&v, 1.), face, "{catch:?}");
+        }
+        v.catch = None;
         v.action = Action::Idle;
         v.needs.sleepy = 0.9;
         assert_eq!(of(&v, 1.), Face::Sleepy);
