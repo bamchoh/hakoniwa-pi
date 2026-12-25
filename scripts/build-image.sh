@@ -14,25 +14,23 @@ usage() {
   cat <<U
 使い方: scripts/build-image.sh --ssh-key FILE [オプション]
   --ssh-key FILE     保守用のログインに使う公開鍵 (.pub)
-  --claude-key FILE  Claude API のキー。なければ Pi の中のモデルが話す
-  --place FILE       「緯度 経度」のファイル。なければ島だけの天気になる
   --user NAME        保守用の利用者 (既定 admin)
   --host NAME        ホスト名 (既定 hakoniwa)
   --timezone ZONE    既定 Asia/Tokyo
+  --keyboard LAYOUT  キーボードの配列 (既定 jp)
   --writable         SD カードを書き込み保護にしない
   --output FILE      既定 target/image/hakoniwa.img.xz
-キーや場所を入れたイメージには、それがそのまま入る。人に渡さないこと。
+Claude API のキーと場所は入らない。初回起動のときに渡す (README)。
 U
 }
-key='' claude='' place='' user=admin host=hakoniwa zone=Asia/Tokyo readonly=1 out=$work/hakoniwa.img.xz
+key='' user=admin host=hakoniwa zone=Asia/Tokyo keyboard=jp readonly=1 out=$work/hakoniwa.img.xz
 while (($#)); do
   case $1 in
     --ssh-key) key=$2; shift ;;
-    --claude-key) claude=$2; shift ;;
-    --place) place=$2; shift ;;
     --user) user=$2; shift ;;
     --host) host=$2; shift ;;
     --timezone) zone=$2; shift ;;
+    --keyboard) keyboard=$2; shift ;;
     --output) out=$2; shift ;;
     --writable) readonly=0 ;;
     -h | --help) usage; exit ;;
@@ -46,8 +44,7 @@ done
 [[ $zone =~ ^[A-Za-z0-9_+/-]+$ ]] || die "タイムゾーンが正しくありません: $zone"
 ! grep -q 'PRIVATE KEY' "$key" || die "秘密鍵です。公開鍵 (.pub) を指定してください"
 ssh-keygen -l -f "$key" >/dev/null 2>&1 && [[ $(grep -c . "$key") == 1 ]] || die "公開鍵として読めません: $key"
-[[ -z $claude || -s $claude ]] || die "Claude API のキーがありません: $claude"
-[[ -z $place ]] || grep -qxE -- '-?[0-9.]+ +-?[0-9.]+' "$place" || die "場所は「緯度 経度」で書いてください"
+[[ $keyboard =~ ^[a-z]{2,8}$ ]] || die "キーボードの配列が正しくありません: $keyboard"
 for c in debugfs e2fsck resize2fs mcopy sfdisk xz apt-get curl; do
   command -v "$c" >/dev/null || die "$c が必要です (e2fsprogs, mtools, fdisk, xz-utils)"
 done
@@ -101,15 +98,13 @@ apt-get install -y -qq --print-uris -o Dir::Cache::archives="$apt/empty" "${pack
 [[ -s $apt/list ]] || die "必要なパッケージを求められませんでした"
 apt-get install -y -qq --download-only "${packages[@]}" >/dev/null
 
-# Pi に置く物を 1 つにまとめる。キーが入るので root だけが読めるようにし、導入が終わると消える
+# Pi に置く物を 1 つにまとめる。導入が終わると消える
 p=$work/payload
 rm -rf "$p"; mkdir -p "$p/debs" "$p/hakoniwa/fonts"
 while read -r f; do cp "$apt/cache/archives/$f" "$p/debs/"; done <"$apt/list"
 cp "$app" "$root"/scripts/install-{kiosk,splash}.sh "$root"/deploy/* "$p/hakoniwa/"
 cp "$root"/target/fonts/*.ttf "$p/hakoniwa/fonts/"
 cp -al "$root/target/llm" "$p/hakoniwa/llm"
-if [[ -n $claude ]]; then cp "$claude" "$p/claude.key"; fi
-if [[ -n $place ]]; then cp "$place" "$p/place"; fi
 tar cf payload.tar --owner=0 --group=0 -C "$p" .
 rm -rf "$p"
 
@@ -154,11 +149,11 @@ runcmd:
   - [systemctl, enable, hakoniwa-firstboot.service]
   - [systemctl, start, --no-block, hakoniwa-firstboot.service]
 U
-echo "READONLY=$readonly" >image.conf
+printf 'READONLY=%s\nKEYBOARD=%s\n' "$readonly" "$keyboard" >image.conf
 : >ssh
 at=$img@@$((fat * 512))
 mmd -i "$at" ::hakoniwa
-mcopy -i "$at" "$root"/image/firstboot.{sh,service} image.conf ::hakoniwa/
+mcopy -i "$at" "$root"/image/{firstboot.sh,firstboot.service,ask.sh} image.conf ::hakoniwa/
 mcopy -i "$at" -o user-data ssh ::
 rm -f user-data image.conf ssh
 xz -T0 -1 -c "$img" >"$out.part"

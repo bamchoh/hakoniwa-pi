@@ -5,6 +5,7 @@ set -euo pipefail
 boot=/boot/firmware
 src=$boot/hakoniwa
 payload=/hakoniwa-setup.tar
+answers=/var/lib/hakoniwa-setup
 work=/var/tmp/hakoniwa-setup
 # 書き込み保護まで終わった後に電源が切れたときは、もうすることがない
 [[ $(findmnt -no FSTYPE /) != overlay ]] || exit 0
@@ -24,6 +25,12 @@ trap finish EXIT
 . "$src/image.conf"
 
 say "初回設定を始めます"
+# 先に聞いておけば、後は放っておける。記号の位置を合わせ、起動の記録が画面に混ざらないようにする
+systemctl stop getty@tty1.service || true
+sed -i "s/^XKBLAYOUT=.*/XKBLAYOUT=\"$KEYBOARD\"/" /etc/default/keyboard
+setupcon -k --force </dev/tty1 || say "キーボードの配列を変えられませんでした"
+dmesg -n 1 || true
+bash "$src/ask.sh" "$boot" "$answers" </dev/tty1 >/dev/tty1 || say "キーと場所を聞けませんでした。なしで進みます"
 screen "first boot setup (about 5 minutes). Do not turn off the power."
 rm -rf "$work"; mkdir -m 700 "$work"
 tar xf "$payload" -C "$work" --no-same-owner --warning=no-timestamp
@@ -38,8 +45,8 @@ if ! id hakoniwa &>/dev/null && ! getent passwd 995 >/dev/null; then
   useradd --system --uid 995 --create-home --home-dir /var/lib/hakoniwa --shell /usr/sbin/nologin hakoniwa
 fi
 cd "$work/hakoniwa"
-if [[ -f ../claude.key ]]; then export CLAUDE_KEY=$work/claude.key; fi
-if [[ -f ../place ]]; then export PLACE=$work/place; fi
+if [[ -s $answers/claude.key ]]; then export CLAUDE_KEY=$answers/claude.key; fi
+if [[ -s $answers/place ]]; then export PLACE=$answers/place; fi
 bash ./install-kiosk.sh
 say "はこにわを入れました"
 bash ./install-splash.sh
@@ -59,7 +66,7 @@ if [[ $READONLY == 1 ]]; then
   say "SD カードを書き込み保護にしました"
 fi
 systemctl disable hakoniwa-firstboot.service
-rm -f "$payload"
+rm -rf "$payload" "$answers"
 say "初回設定が終わりました。再起動します"
 screen "setup finished. Rebooting."
 sync

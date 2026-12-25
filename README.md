@@ -94,15 +94,18 @@ sudo mkfs.ext4 -L HAKONIWA -E root_owner=$(id -u hakoniwa):$(id -g hakoniwa) /de
 公式の Raspberry Pi OS Lite にはこにわを載せた、書き込むだけのイメージを PC で作る。root は要らない。先に上の手順でビルドし、モデルとフォントを `target/` にそろえておく。
 
 ```bash
-scripts/build-image.sh --ssh-key ~/.ssh/id_ed25519.pub --claude-key KEY_FILE
+scripts/build-image.sh --ssh-key ~/.ssh/id_ed25519.pub
 # → target/image/hakoniwa.img.xz
 ```
 
 1. Raspberry Pi Imager の「カスタムイメージ」で SD カードに書き込む。**OS の設定 (利用者名や Wi-Fi) は使わない。** 使うと初回設定が上書きされて始まらない。
-2. Pi に挿し、画面をつないで電源を入れる。初回だけ Pi が自分で導入し、再起動すると島が映る。初回設定にネットワークは要らない。途中で電源が切れても、入れ直せば最初からやり直す。
-3. 以後の SD カードは書き込み保護になる。うまくいかないときは、ブート領域の `hakoniwa/firstboot.log` を見る。
+2. Claude に話させるなら、SD カードを PC に挿したまま、見えている領域 (`bootfs`) に、キーを書いた `claude.key` を置く。本当の天気に合わせるなら、「緯度 経度」を書いた `place` も置く。Pi が受け取ると、元のファイルは消える。
+3. Pi に挿し、画面をつないで電源を入れる。置かなかった物は、最初に画面 (英語) で聞かれる。3 分以内に Enter を押すと、キーボードから入れられる。何もしなければ、なしで進む。
+4. あとは Pi が自分で導入し、再起動すると島が映る。導入にネットワークは要らない (あれば、キーが正しいかをその場で確かめる)。途中で電源が切れても、入れ直せばやり直す。
 
-思い出は入らない (USB メモリの側にある)。`--claude-key` と `--place` で渡した物はイメージにそのまま入るので、人に渡さないこと。ほかの選び方は `--help`。
+以後の SD カードは書き込み保護になる。うまくいかないときは、`bootfs` の `hakoniwa/firstboot.log` を見る。キーボードは日本語の配列にしてある (`--keyboard us` などで変えられる)。
+
+イメージにキーと場所は入らない。思い出も入らない (USB メモリの側にある)。ほかの選び方は `--help`。
 
 ## しくみ
 
