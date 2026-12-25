@@ -119,11 +119,22 @@ fn start(screen: impl Screen, max_fps: u32) -> Result<bool, Error> {
         }),
         reported: Instant::now(),
     };
-    signal_hook::flag::register(signal_hook::consts::SIGTERM, shell.stop.clone())?;
+    stop_on_signals(&shell.stop)?;
     let result = EventLoop::new()?.run_app(&mut shell);
     shell.screen.close();
     result?;
     Ok(shell.failed)
+}
+
+/// 終了の合図で `stop` を立てる。
+///
+/// Pi を再起動すると、SIGTERM のすぐ後に SIGHUP も届く。受けないと、記憶を保存する前に落ちる。
+fn stop_on_signals(stop: &Arc<AtomicBool>) -> std::io::Result<()> {
+    use signal_hook::consts::{SIGHUP, SIGTERM};
+    for signal in [SIGTERM, SIGHUP] {
+        signal_hook::flag::register(signal, stop.clone())?;
+    }
+    Ok(())
 }
 
 /// 窓を開かずに 1 枚描き、BMP に保存する。
@@ -396,6 +407,17 @@ impl<S: Screen> ApplicationHandler for Shell<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_signals_of_a_reboot_only_ask_to_stop() {
+        use signal_hook::{consts::*, low_level::raise};
+        for signal in [SIGTERM, SIGHUP] {
+            let stop = Arc::default();
+            stop_on_signals(&stop).unwrap();
+            raise(signal).unwrap();
+            assert!(stop.load(Ordering::Relaxed));
+        }
+    }
 
     #[test]
     fn frame_delay_caps_the_rate() {
