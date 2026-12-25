@@ -3,7 +3,7 @@ use std::{
     fs,
     io::Write,
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
     sync::{
         Arc, Mutex,
         mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
@@ -19,6 +19,11 @@ use crate::{
 
 /// 鳴らせなかったとき、次に試すまでの時間。
 const RETRY: Duration = Duration::from_secs(15);
+/// `aplay` へのパイプにためる量 (バイト)。ふつうの 64KB だと、音が 0.5 秒おくれる。
+const PIPE: usize = 8192;
+/// きっかけを渡してから、スピーカーで鳴るまでのおよその時間 (秒)。
+/// 時刻の分かっている音は、この分だけ早く渡す。
+pub const LAG: f64 = 0.2;
 /// これより前のきっかけは、もう鳴らさない。
 const LATE: Duration = Duration::from_secs(1);
 
@@ -94,6 +99,13 @@ fn open(name: &str, loud: bool) -> std::io::Result<Child> {
     command.spawn()
 }
 
+/// パイプにたまる量を減らす。できなければ、おくれるだけなのでそのまま続ける。
+fn narrow(pipe: &ChildStdin) {
+    if let Err(error) = rustix::pipe::fcntl_setpipe_size(pipe, PIPE) {
+        log::warn!("sound will be late: {error}");
+    }
+}
+
 /// アプリが終わるまで流し続ける。`aplay` が止まったらエラーを返す。
 fn feed(
     child: &mut Child,
@@ -103,6 +115,7 @@ fn feed(
     speech: &Speech,
 ) -> std::io::Result<()> {
     let mut pipe = child.stdin.take().expect("piped");
+    narrow(&pipe);
     let (mut samples, mut bytes) = (vec![], vec![]);
     loop {
         mixer.set(*mood.lock().unwrap_or_else(|e| e.into_inner()));
@@ -116,7 +129,7 @@ fn feed(
         }
         samples.clear();
         bytes.clear();
-        let frames = RATE as usize / 25;
+        let frames = RATE as usize / 50;
         // 声は少しずつ渡す。止めたときに、すぐ止まるように
         if mixer.hungry(frames) {
             mixer.talk(speech.active(), &speech.take(frames));
@@ -165,6 +178,22 @@ mod tests {
         assert_eq!(screen(&dir), "default:CARD=vc4hdmi1");
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(screen(&dir), "default");
+    }
+
+    #[test]
+    fn little_sound_waits_in_the_pipe() {
+        let mut child = Command::new("sleep")
+            .arg("60")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pipe = child.stdin.take().unwrap();
+        narrow(&pipe);
+        let size = rustix::pipe::fcntl_getpipe_size(&pipe).unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        // 0.1 秒より短い
+        assert!(size * 10 < RATE as usize * 4, "{size}");
     }
 
     #[test]

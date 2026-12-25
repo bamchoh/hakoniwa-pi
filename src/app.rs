@@ -25,7 +25,7 @@ use crate::{
     shell::{Input, Screen},
     sky::{Day, Sky},
     sound::{Cue, Mood},
-    speaker::Speaker,
+    speaker::{self, Speaker},
     talk::{Director, Topic, accept, fallback, prompt},
     villager::{Action, Catch, Place, Who},
     visit::Visit,
@@ -283,8 +283,8 @@ impl App {
                 cues.extend(said.map(|_| Cue::Talk(v.who)));
                 self.heard.said[i] = said.cloned();
             }
-            // 絵の金づちが板に当たるとき
-            let strike = chara::strikes(v.who, now);
+            // 絵の金づちが板に当たるときに聞こえるよう、少し早く渡す
+            let strike = chara::strikes(v.who, now + speaker::LAG);
             if v.action == Action::Build && strike != self.heard.strikes[i] {
                 cues.push(Cue::Hammer);
             }
@@ -754,6 +754,26 @@ mod tests {
         ] {
             assert!(heard.contains(&cue), "{cue:?} {heard:?}");
         }
+    }
+
+    #[test]
+    fn the_hammer_is_sent_just_before_it_lands() {
+        let mut a = app(12.);
+        a.tick(0., at(12.));
+        let mut heard = 0;
+        for i in 1..2000 {
+            let now = f64::from(i) / 100.;
+            a.world.villagers[Who::Nami as usize].action = Action::Build;
+            a.now = now;
+            a.listen(&[], now);
+            if a.cues.contains(&Cue::Hammer) {
+                heard += 1;
+                let hits = |t| chara::strikes(Who::Nami, t);
+                assert_eq!(hits(now), hits(now + speaker::LAG - 0.02), "{now}");
+                assert_ne!(hits(now), hits(now + speaker::LAG + 0.02), "{now}");
+            }
+        }
+        assert_eq!(heard, 10);
     }
 
     #[test]

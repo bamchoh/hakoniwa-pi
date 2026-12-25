@@ -182,6 +182,20 @@ fn plain(text: &str) -> String {
     out.trim_matches('、').replace("、。", "。")
 }
 
+/// 途中で切れた文は、最後の「、」までにする。「、」もなければ、その文は除く。
+fn whole(detail: &str) -> String {
+    let detail = detail.trim();
+    let end = detail.rfind('。').map_or(0, |i| i + '。'.len_utf8());
+    let (done, rest) = detail.split_at(end);
+    let rest = if rest.ends_with('…') || rest.ends_with("...") {
+        rest.rfind('、')
+            .map(|i| format!("{}、以下略。", &rest[..i]))
+    } else {
+        (!rest.is_empty()).then(|| format!("{rest}。"))
+    };
+    done.to_string() + &rest.unwrap_or_default()
+}
+
 /// 見出し、くわしい文の順に、声にする長さに分ける。
 fn script(story: &Story) -> Vec<String> {
     let mut lines = vec![];
@@ -189,10 +203,9 @@ fn script(story: &Story) -> Vec<String> {
     if !title.is_empty() {
         lines.push(title.trim_end_matches('。').to_string() + "。");
     }
-    // 途中で切れた文は読まない
-    let end = story.detail.rfind('。').map_or(0, |i| i + '。'.len_utf8());
+    let detail = whole(&story.detail);
     let mut line = String::new();
-    for sentence in story.detail[..end].split_inclusive('。') {
+    for sentence in detail.split_inclusive('。') {
         let sentence = plain(sentence);
         if line.len() + sentence.len() > CHUNK {
             lines.push(std::mem::take(&mut line));
@@ -373,7 +386,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_only_whole_sentences() {
+    fn reads_up_to_a_good_place_to_stop() {
         let s = story(
             "【更新】会見へ 17時～ ",
             "雨がふりました。あすは「晴れ」です。その次は…",
@@ -381,6 +394,22 @@ mod tests {
         assert_eq!(
             script(&s),
             ["会見へ、17時から。", "雨がふりました。あすは「晴れ」です。"]
+        );
+        // 途中で切れた文は、きりのよい所まで読む
+        let cut = story(
+            "a",
+            "雨です。雪の影響で、9000人分を含む、情報がもれた可能性があ…",
+        );
+        let expected = "雨です。雪の影響で、9000人分を含む、以下略。";
+        assert_eq!(script(&cut)[1..], [expected]);
+        assert_eq!(
+            script(&story("a", "雪で、道が..."))[1..],
+            ["雪で、以下略。"]
+        );
+        // 切れていなければ、「。」がなくても終わりまで読む
+        assert_eq!(
+            script(&story("a", "雪で、道が白い"))[1..],
+            ["雪で、道が白い。"]
         );
         assert_eq!(script(&story("晴れ", "とちゅうで…")), ["晴れ。"]);
         assert_eq!(script(&story("【速報】", "")), Vec::<String>::new());
