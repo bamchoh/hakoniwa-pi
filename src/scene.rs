@@ -17,6 +17,34 @@ const SCREEN: Rect = rect(0., 0., 1920., 1080.);
 /// 音を消すボタン。
 pub const SOUND: Rect = rect(1846., 4., 54., 54.);
 
+/// ニュースの帯。
+pub const NEWS: Rect = rect(0., 1036., 1920., 44.);
+
+/// ニュースの帯に出すもの。見出しは、左の端の場所と文。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Strip {
+    pub from: String,
+    pub lines: Vec<(f32, String)>,
+}
+
+impl Strip {
+    pub const SIZE: f32 = 24.;
+
+    fn draw(&self, p: &mut Painter) {
+        let y = NEWS.y + 5.;
+        let white = color(0xffffff, 1.);
+        p.rect(NEWS, 0., color(0x20405a, 0.55));
+        for (x, line) in &self.lines {
+            p.text(*x, y, Self::SIZE, Face::Regular, Align::Left, white, line);
+            p.circle(x - 55., NEWS.y + 22., 4., color(0xffd45a, 0.9));
+        }
+        // 見出しは、配信元の名前の下をくぐって消える
+        let w = p.measure(20., Face::Bold, &self.from) + 44.;
+        p.rect(rect(NEWS.x, NEWS.y, w, NEWS.h), 0., color(0x20405a, 1.));
+        p.text(22., y + 3., 20., Face::Bold, Align::Left, white, &self.from);
+    }
+}
+
 /// 島の輪郭。
 const ISLAND: [(f32, f32); 14] = [
     (250., 420.),
@@ -640,6 +668,7 @@ enum Moving {
     Clock(String, bool),
     /// あしたの天気。
     Forecast(Weather, String, bool),
+    News(Strip),
     /// 音のボタン。真なら消している。
     Sound(bool),
     /// クジラ。`t` は来てからの秒数。
@@ -704,6 +733,7 @@ impl Moving {
             Moving::Twinkle { x, y, .. } => around(*x, *y, 14., 14.),
             Moving::Clock(..) => rect(24., 20., 760., 64.),
             Moving::Forecast(..) => rect(24., 84., 760., 56.),
+            Moving::News(_) => NEWS,
             Moving::Sound(_) => SOUND,
             Moving::Whale { x, .. } => rect(x - 130., SEA - 160., 260., 184.),
             Moving::Dolphin { x, y, .. } => around(*x, *y, 44., 44.),
@@ -882,6 +912,7 @@ impl Moving {
                     text,
                 );
             }
+            Moving::News(strip) => strip.draw(p),
             Moving::Sound(muted) => {
                 let (x, y) = (SOUND.x + SOUND.w / 2., SOUND.y + SOUND.h / 2.);
                 let ink = color(0xffffff, if *muted { 0.65 } else { 1. });
@@ -962,6 +993,8 @@ pub struct Scene {
     pub label: String,
     /// 左上の 2 段目に出す、あしたの天気。
     pub forecast: Option<(Weather, String)>,
+    /// 下の端に流すニュース。
+    pub news: Option<Strip>,
     /// 音を消しているか。`None` なら、ボタンを出さない。
     pub muted: Option<bool>,
 }
@@ -977,6 +1010,7 @@ impl Default for Scene {
             card: None,
             label: String::new(),
             forecast: None,
+            news: None,
             muted: None,
         }
     }
@@ -1496,6 +1530,7 @@ impl Scene {
         let ahead = self.forecast.clone();
         list.extend(ahead.map(|(weather, text)| Moving::Forecast(weather, text, night)));
         list.extend(self.muted.map(Moving::Sound));
+        list.extend(self.news.clone().map(Moving::News));
         let bubbles = world.villagers.iter();
         let mut bubbles: Vec<_> = bubbles
             .filter_map(|v| Some(Bubbles::new(v, seconds)?.above(&dressed(v))))
@@ -1804,6 +1839,35 @@ mod tests {
             seen.push(whole.0.data().to_vec());
         }
         s.forecast = None;
+        partial.draw(&mut s, &w, 0., false);
+        assert!(partial.0.data() == plain.0.data());
+    }
+
+    #[test]
+    fn the_news_flows_cleanly() {
+        let w = world(12., Weather::Snow);
+        let mut plain = Canvas::new();
+        plain.draw(&mut Scene::default(), &w, 0., true);
+        let (mut s, mut partial) = (Scene::default(), Canvas::new());
+        partial.draw(&mut s, &w, 0., true);
+        for x in [1500., 1498., 20.] {
+            let line = "あしたは島でお祭り 123".to_string();
+            let from = "しま新聞".into();
+            s.news = Some(Strip {
+                from,
+                lines: vec![(x, line)],
+            });
+            partial.draw(&mut s, &w, 0., false);
+            let mut whole = Canvas::new();
+            let mut fresh = Scene {
+                news: s.news.clone(),
+                ..Scene::default()
+            };
+            whole.draw(&mut fresh, &w, 0., true);
+            assert!(partial.0.data() == whole.0.data(), "{x}");
+            assert!(whole.0.data() != plain.0.data());
+        }
+        s.news = None;
         partial.draw(&mut s, &w, 0., false);
         assert!(partial.0.data() == plain.0.data());
     }

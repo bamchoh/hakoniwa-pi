@@ -16,6 +16,7 @@ use crate::{
     chara, chat,
     island::Work,
     memory::{DiaryPage, Memory},
+    news::News,
     paint::{Painter, Rect},
     scene::{self, Scene},
     season::{date, festival, season},
@@ -51,6 +52,8 @@ pub struct Options {
     pub claude: Option<PathBuf>,
     /// 緯度と経度を書いたファイル。
     pub place: Option<PathBuf>,
+    /// ニュースの RSS のアドレス。
+    pub news: Option<String>,
     /// 音を出す先。`auto` なら画面。`none` ならボタンだけ出す。
     pub sound: Option<String>,
     /// いつもこのお客さんを呼ぶ (見本用)。
@@ -74,6 +77,7 @@ pub struct App {
     director: Director,
     voice: Voice,
     sky: Option<Sky>,
+    news: Option<News>,
     /// 音のボタンを出すか。
     audible: bool,
     speaker: Option<Speaker>,
@@ -122,6 +126,7 @@ impl App {
                     .map_err(|error| log::warn!("no real weather: {error}"))
                     .ok()
             }),
+            news: options.news.map(News::start),
             audible: options.sound.is_some(),
             speaker: None,
             heard: Heard::default(),
@@ -284,6 +289,7 @@ impl App {
         self.celsius = real.map(|r| r.celsius);
         let tomorrow = real.and_then(|r| r.tomorrow(date(clock.day)));
         self.scene.forecast = tomorrow.map(|day| (day.weather, forecast(day)));
+        self.scene.news = self.news.as_mut().and_then(|news| news.strip(now));
         let events = self.world.step((now - self.now) as f32, clock);
         self.now = now;
         if !events.is_empty() {

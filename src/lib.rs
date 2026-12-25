@@ -14,6 +14,7 @@ pub mod garden;
 pub mod island;
 pub mod llm;
 pub mod memory;
+pub mod news;
 pub mod paint;
 pub mod play;
 pub mod scene;

@@ -148,20 +148,25 @@ fn ask((latitude, longitude): (f64, f64)) -> Result<Now, String> {
         &daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max\
         &forecast_days=3&timezone=auto"
     );
+    let text = fetch(&url)?;
+    let value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    read(&value).ok_or_else(|| "odd reply".into())
+}
+
+/// ネットから文を 1 つ取ってくる。
+pub(crate) fn fetch(url: &str) -> Result<String, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
     // 場所の入った URL をログに残さない
-    let text = runtime
+    runtime
         .block_on(async {
             let client = reqwest::Client::builder().timeout(PATIENCE).build()?;
             let reply = client.get(url).send().await?.error_for_status()?;
             reply.text().await
         })
-        .map_err(|e: reqwest::Error| e.without_url().to_string())?;
-    let value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    read(&value).ok_or_else(|| "odd reply".into())
+        .map_err(|e: reqwest::Error| e.without_url().to_string())
 }
 
 #[cfg(test)]

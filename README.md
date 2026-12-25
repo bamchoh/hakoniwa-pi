@@ -72,6 +72,7 @@ sudo mkfs.ext4 -L HAKONIWA -E root_owner=$(id -u hakoniwa):$(id -g hakoniwa) /de
 | `--llm DIR` | `llama-server` と `.gguf` のあるフォルダ。なければ、用意した文で話す |
 | `--claude FILE` | Claude API のキーを書いたファイル。なければネットにはつながない |
 | `--place FILE` | 「緯度 経度」を書いたファイル。15 分ごとに、その場所の本当の天気と気温に合わせ、あしたの予報も左上に出す。なければ島だけの天気 |
+| `--news URL` | ニュースの RSS のアドレス。15 分ごとに読み、本物のニュースの見出しを画面の下に流す。なければ流さない |
 | `--sound DEVICE` | 音を出す先 (ALSA の名前)。`auto` なら、つながっている HDMI の画面。なければ音もボタンもない |
 | `--visit birds\|whale\|dolphins` | いつもそのお客さんを呼ぶ (見本用) |
 | `--data DIR` | 記憶 (`memory.json`) を残すフォルダ。先に作っておく。なければ、終わると忘れる |
@@ -94,6 +95,7 @@ sudo mkfs.ext4 -L HAKONIWA -E root_owner=$(id -u hakoniwa):$(id -g hakoniwa) /de
 - 言語モデル: [sarashina2.2-1b-instruct-v0.1](https://huggingface.co/sbintuitions/sarashina2.2-1b-instruct-v0.1) (MIT)。圧縮版は [mradermacher](https://huggingface.co/mradermacher/sarashina2.2-1b-instruct-v0.1-GGUF) のもの
 - 実行: [llama.cpp](https://github.com/ggml-org/llama.cpp) b13691 (MIT)
 - 天気: [Open-Meteo](https://open-meteo.com/) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)、非商用は無料)。場所は約 10km の細かさに丸めて送る
+- ニュース: 自動起動の設定では [NHK](https://news.web.nhk/newsweb/) の主要ニュースの RSS。見出しと配信元の名前だけを出す。見出しは配信元のもので、このリポジトリには含めない。別の RSS に変えるときは `deploy/hakoniwa-kiosk.service` の `--news` を書きかえ、その RSS の利用条件に従う
 - 描画: [raden](https://github.com/shiguredo/raden)。文字: BIZ UDPゴシック (OFL)
 
 どちらも `scripts/fetch-model.sh` が取得し、このリポジトリには含めない。
