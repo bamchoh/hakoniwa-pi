@@ -20,7 +20,7 @@ UtmpIdentifier=tty1
 UtmpMode=user
 # Pi には電池式の時計がないので、時刻が合うのを 40 秒まで待つ。合わなくても始める
 ExecStartPre=-/usr/bin/timeout 40 /bin/sh -c 'until [ -e /run/systemd/timesync/synchronized ]; do sleep 0.5; done'
-ExecStart=/usr/bin/cage -- /opt/hakoniwa/hakoniwa --llm /opt/hakoniwa/llm --claude /opt/hakoniwa/claude.key --place /opt/hakoniwa/place --data /var/lib/hakoniwa/data
+ExecStart=/usr/bin/cage -- /opt/hakoniwa/hakoniwa --llm /opt/hakoniwa/llm --claude /opt/hakoniwa/claude.key --place /opt/hakoniwa/place --data /var/lib/hakoniwa/data --sound auto
 Restart=always
 RestartSec=2
 TimeoutStopSec=20

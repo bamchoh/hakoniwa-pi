@@ -159,6 +159,7 @@ fn plainly(who: Who, action: Action, place: Place) -> &'static str {
         (_, Place::Plaza | Place::Site(_)) => "広場にいる",
         (_, Place::Swing) => "ブランコのそばにいる",
         (_, Place::Sandbox) => "砂場のそばにいる",
+        (_, Place::Meadow) => "草むらにいる",
     }
 }
 
@@ -266,6 +267,21 @@ fn story(who: Who, kind: EventKind) -> (String, String, Vec<&'static str>) {
             let fact = format!("みんなで作っていた{name}が完成した。");
             return (fact, ending(who, &plain), vec![name, "完成", "作"]);
         }
+        EventKind::Caught(Some(bug)) => {
+            let name = bug.name();
+            let plain = format!("草むらで{name}をつかまえた");
+            let fact = format!("草むらで{name}をつかまえて、にがしてあげた。");
+            return (fact, ending(who, &plain), vec![name, "虫", "草むら"]);
+        }
+        EventKind::Caught(None) => (
+            "草むらで虫とりをしたが、にげられた。".into(),
+            "虫とりをしたけれど、にげられた",
+            &["虫", "にげ"],
+        ),
+        EventKind::Saw(visit) => {
+            let (fact, plain, words) = visit.story();
+            (fact.into(), plain, words)
+        }
         EventKind::RainStarted => ("雨が降った。".into(), "とちゅうで雨が降ってきた", &["雨"]),
         EventKind::SnowStarted => ("雪が降った。".into(), "とちゅうで雪が降ってきた", &["雪"]),
         EventKind::Walked => (
@@ -299,12 +315,12 @@ fn ending(who: Who, plain: &str) -> String {
 /// 日記に書くできごと。めずらしいものを先にして 3 つまで、起きた順に並べる。
 fn highlights<'a>(events: &[&'a Event]) -> Vec<&'a Event> {
     let rank = |kind: EventKind| match kind {
-        EventKind::Fished(true) => 0,
+        EventKind::Fished(true) | EventKind::Caught(Some(_)) | EventKind::Saw(_) => 0,
         EventKind::Enjoyed(_) | EventKind::Built(_) | EventKind::Harvested(_) => 0,
         EventKind::Chatted(_) => 1,
         EventKind::Overslept => 2,
         EventKind::Played(_) | EventKind::Helped(_) => 2,
-        EventKind::Fished(false) | EventKind::Farmed => 3,
+        EventKind::Fished(false) | EventKind::Caught(None) | EventKind::Farmed => 3,
         EventKind::RainStarted | EventKind::SnowStarted => 4,
         EventKind::Napped | EventKind::Sunbathed => 5,
         EventKind::Walked | EventKind::Ate => 6,
@@ -798,9 +814,16 @@ impl Director {
 mod tests {
     use super::*;
     use crate::world::Clock;
-    use crate::{island::Crop, play::Play, season::Festival, villager::Catch};
+    use crate::{
+        bug::Bug, island::Crop, play::Play, season::Festival, villager::Catch, visit::Visit,
+    };
 
-    const KINDS: [EventKind; 20] = [
+    const KINDS: [EventKind; 25] = [
+        EventKind::Caught(Some(Bug::Ladybug)),
+        EventKind::Caught(None),
+        EventKind::Saw(Visit::Birds),
+        EventKind::Saw(Visit::Whale),
+        EventKind::Saw(Visit::Dolphins),
         EventKind::Harvested(Crop::Corn),
         EventKind::Helped(Work::Bench),
         EventKind::Built(Work::Lanterns),
@@ -1036,6 +1059,26 @@ mod tests {
         let v = &mut w.villagers[0];
         (v.action, v.harvest) = (Action::Farm, Some((1, Crop::Pumpkin)));
         assert!(scene(Who::Mochi, &w).contains("畑でかぼちゃをとっている"));
+    }
+
+    #[test]
+    fn bug_and_visitor_lines_always_pass_accept() {
+        for who in Who::ALL {
+            let mut lines: Vec<String> = Bug::ALL.iter().map(|b| b.line(who)).collect();
+            lines.push(Bug::lost(who).into());
+            lines.extend(Visit::ALL.iter().flat_map(|v| v.lines(who)).map(Into::into));
+            for line in lines {
+                let said = accept(&Topic::Mutter(who), &line, &[]);
+                assert_eq!(said, Some(line), "{who:?}");
+            }
+            let kinds = Bug::ALL.map(|b| EventKind::Caught(Some(b))).into_iter();
+            for kind in kinds.chain(Visit::ALL.map(EventKind::Saw)) {
+                let told = event(who, kind);
+                let raw = format!("{}{}", story(who, kind).1, story(who, EventKind::Ate).1);
+                let page = accept(&Topic::Diary(who, 7), &raw, &[&told]);
+                assert_eq!(page, Some(raw), "{kind:?} {who:?}");
+            }
+        }
     }
 
     #[test]

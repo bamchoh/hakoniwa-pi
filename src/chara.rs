@@ -1,5 +1,6 @@
 //! 住人の絵。足もとの位置を原点にして、図形だけで描く。
 use crate::{
+    bug::Bug,
     costume,
     face::{self, Face},
     garden,
@@ -30,7 +31,9 @@ pub struct Pose {
     chore: u8,
     /// 収穫している野菜。
     crop: Crop,
-    /// 釣りの山場と、始まってからのコマ数。
+    /// 見つけた虫。
+    bug: Option<Bug>,
+    /// 釣りか虫とりの山場と、始まってからのコマ数。
     catch: Option<(Catch, u8)>,
 }
 
@@ -42,6 +45,11 @@ const BEATS: u8 = 24;
 
 /// 光の色。昼は白、夜は青。
 pub type Light = [f32; 3];
+
+/// 金づちが、これまでに何度板に当たったか。
+pub fn strikes(who: Who, seconds: f64) -> i64 {
+    ((seconds * 8. + who as usize as f64 * 7. - 14.) / f64::from(BEATS)).floor() as i64
+}
 
 /// `hex` に光を当てた色。
 pub fn lit(hex: u32, light: Light) -> u32 {
@@ -112,6 +120,7 @@ impl Pose {
                 0
             },
             crop: v.harvest.map_or(Crop::default(), |h| h.1),
+            bug: v.bug,
             catch: v.catch.map(|catch| {
                 let t = (catch.seconds() - v.left).max(0.);
                 (catch, (t * CATCH_RATE) as u8)
@@ -140,6 +149,7 @@ impl Pose {
             Action::Fish => rect(x - 64., y - 176., 304., 252.),
             Action::Nap => rect(x - 64., y - 170., 150., 184.),
             Action::Play(Play::Swing) => rect(x - 134., y - 204., 268., 222.),
+            Action::Play(Play::Bugs) => rect(x - 112., y - 210., 224., 232.),
             Action::Play(_) | Action::Farm | Action::Build => rect(x - 80., y - 194., 160., 216.),
             _ if self.gear == Gear::Umbrella => rect(x - 78., y - 190., 156., 204.),
             _ => rect(x - 64., y - 170., 134., 184.),
@@ -517,6 +527,7 @@ impl Pose {
                 hand(p, side * 28., -38. - sway * 5.);
                 hand(p, -side * 24., -24.);
             }
+            Action::Play(Play::Bugs) => self.netting(p, light, (x, y, side)),
             Action::Play(play) => self.play(play, p, light, (x, y, head, side)),
             Action::Idle => {
                 hand(p, -25., -24.);
@@ -725,6 +736,7 @@ impl Pose {
                     }
                 }
             }
+            Play::Bugs => {}
             Play::Snow => {
                 let (bx, r) = (x + side * 47., 21.);
                 p.polygon(&ellipse(bx, ground, 20., 5.), color(0x1c2430, 0.16));
@@ -820,6 +832,186 @@ impl Pose {
 }
 
 /// 魚。`turn` は傾き (ラジアン)。右が頭。
+impl Pose {
+    /// 虫とりのあみと虫。
+    fn netting(&self, p: &mut Painter, light: Light, (x, y, side): (f32, f32, f32)) {
+        let c = |hex: u32| color(lit(hex, light), 1.);
+        let Look { fur, .. } = look(self.who);
+        let arm = c(mix(fur, 0x3a2c28, 0.08));
+        let hand = |p: &mut Painter, dx: f32, dy: f32| {
+            p.polygon(&ellipse(x + dx, y + dy, 8., 9.), arm);
+        };
+        // あみ。持ち手から、わの真ん中まで
+        let net = |p: &mut Painter, from: (f32, f32), to: (f32, f32)| {
+            let far = (to.0 - from.0).hypot(to.1 - from.1);
+            let (ux, uy) = ((to.0 - from.0) / far, (to.1 - from.1) / far);
+            let rim = (to.0 - ux * 17., to.1 - uy * 17.);
+            p.lines(&[from, rim], 3.6, c(0xa87a4c));
+            p.circle(to.0, to.1, 17., color(lit(0xffffff, light), 0.45));
+            for d in [-8., 0., 8.] {
+                let half = (17f32 * 17. - d * d).sqrt();
+                let mesh = color(lit(0xffffff, light), 0.8);
+                p.lines(
+                    &[(to.0 + d, to.1 - half), (to.0 + d, to.1 + half)],
+                    1.2,
+                    mesh,
+                );
+                p.lines(
+                    &[(to.0 - half, to.1 + d), (to.0 + half, to.1 + d)],
+                    1.2,
+                    mesh,
+                );
+            }
+            for from in [0., 180.] {
+                p.arc(to.0, to.1, 17., 3., from, from + 180., c(0x5fa86a));
+            }
+        };
+        let flap = |t: f32| (t * 22.).sin();
+        let bug = self.bug.unwrap_or(Bug::Butterfly);
+        match self.catch {
+            None => {
+                // あみをかついで、きょろきょろ
+                let sway = self.sway() * 4.;
+                net(
+                    p,
+                    (x + side * 20., y - 12.),
+                    (x + side * 52. + sway, y - 104.),
+                );
+                hand(p, side * 25., -28.);
+                hand(p, -side * 25., -26.);
+            }
+            Some((Catch::Bite, i)) => {
+                // そっと、ふりかぶる
+                let t = f32::from(i) / CATCH_RATE;
+                let at = (x + side * 80., y - 30. + (t * 5.).sin() * 4.);
+                insect(p, light, at, bug, 1.1, flap(t));
+                let up = (t / 1.2).min(1.);
+                net(
+                    p,
+                    (x + side * 22., y - 34.),
+                    (x + side * (52. - 40. * up), y - 104. - 34. * up),
+                );
+                hand(p, side * 24., -36.);
+                hand(p, side * 14., -28.);
+            }
+            Some((Catch::Landed(_), i)) => {
+                // よく見たら、最後ににがしてあげる
+                let t = f32::from(i) / CATCH_RATE;
+                net(p, (x - side * 40., self.y), (x - side * 52., self.y - 92.));
+                let away = (t - 4.4).max(0.) / 1.6;
+                let at = (
+                    x + side * (4. + 30. * away),
+                    y - 32. - 120. * away * away.sqrt(),
+                );
+                insect(
+                    p,
+                    light,
+                    at,
+                    bug,
+                    1.7,
+                    flap(t) * if away > 0. { 1. } else { 0.25 },
+                );
+                hand(p, -21., -24.);
+                hand(p, 25., -24.);
+            }
+            Some((Catch::Escaped, i)) => {
+                // あみは空ぶり。虫は空へ
+                let t = f32::from(i) / CATCH_RATE;
+                net(p, (x + side * 24., y - 30.), (x + side * 76., self.y - 16.));
+                if t < 1.6 {
+                    let k = t / 1.6;
+                    let at = (x + side * (70. - 20. * k), y - 40. - 140. * k);
+                    insect(p, light, at, bug, 1.1, flap(t));
+                }
+                hand(p, side * 25., -30.);
+                hand(p, -side * 25., -22.);
+            }
+        }
+    }
+}
+
+/// 虫。`flap` は羽の開き (-1〜1)。
+fn insect(p: &mut Painter, light: Light, at: (f32, f32), bug: Bug, size: f32, flap: f32) {
+    let c = |hex: u32| color(lit(hex, light), 1.);
+    let glass = color(lit(0xf4fbff, light), 0.8);
+    let oval = |x: f32, y: f32, rx: f32, ry: f32| {
+        ellipse(at.0 + x * size, at.1 + y * size, rx * size, ry * size)
+    };
+    let put = |x: f32, y: f32| (at.0 + x * size, at.1 + y * size);
+    let dark = c(0x3a2c30);
+    let feelers = |p: &mut Painter, y: f32, out: f32| {
+        for s in [-1., 1.] {
+            p.lines(&[put(s * 1.5, y), put(s * out, y - 6.)], 1.4, dark);
+        }
+    };
+    match bug {
+        Bug::Butterfly => {
+            let open = 0.75 + 0.25 * flap;
+            for s in [-1., 1.] {
+                p.polygon(&oval(s * 6.5 * open, -3., 6.5 * open, 7.), c(0xffd24a));
+                p.polygon(&oval(s * 5. * open, 5., 4.5 * open, 5.), c(0xffb03a));
+                p.polygon(&oval(s * 7.5 * open, -4., 2. * open, 2.5), c(0xffffff));
+            }
+            p.polygon(&oval(0., 0., 1.6, 8.), dark);
+            feelers(p, -7., 5.);
+        }
+        Bug::Ladybug => {
+            p.polygon(&oval(0., -6.5, 4.5, 3.5), dark);
+            let gap = 1. + flap.abs();
+            for s in [-1., 1.] {
+                p.polygon(&oval(s * gap, 1., 7., 7.5), c(0xe8483c));
+            }
+            p.lines(&[put(0., -6.), put(0., 8.)], 1.4, dark);
+            for (x, y) in [(-4., -1.), (4., -1.), (-3.5, 4.5), (3.5, 4.5)] {
+                p.polygon(&oval(x, y, 1.7, 1.7), dark);
+            }
+            feelers(p, -8., 4.);
+        }
+        Bug::Beetle => {
+            for s in [-1., 1.] {
+                for y in [-1., 3., 7.] {
+                    p.lines(&[put(s * 5., y), put(s * 11., y + 2.)], 1.6, dark);
+                }
+            }
+            p.polygon(&oval(0., 3., 7.5, 9.), c(0x7a4a2c));
+            p.polygon(&oval(-2.5, 1., 1.6, 5.), c(0xa8704a));
+            p.lines(&[put(0., -3.), put(0., 11.)], 1.2, dark);
+            p.polygon(&oval(0., -6.5, 5.5, 3.5), c(0x5c3620));
+            p.lines(&[put(0., -8.), put(0., -16.)], 2.4, c(0x5c3620));
+            for s in [-1., 1.] {
+                p.lines(&[put(0., -15.), put(s * 4., -18.)], 2., c(0x5c3620));
+            }
+        }
+        Bug::Cicada => {
+            p.polygon(&oval(0., 1., 5., 9.), c(0x6a5a3c));
+            p.polygon(&oval(0., -7.5, 6., 3.5), c(0x7c8a4a));
+            for s in [-1., 1.] {
+                p.polygon(&oval(s * (5. + flap), 3., 3.8, 10.), glass);
+                p.polygon(&oval(s * 5., -8.5, 1.6, 1.6), dark);
+            }
+        }
+        Bug::Dragonfly => {
+            for s in [-1., 1.] {
+                p.polygon(&oval(s * 9., -4. + flap, 8.5, 2.6), glass);
+                p.polygon(&oval(s * 8.5, 0.5 - flap, 8., 2.4), glass);
+            }
+            p.lines(&[put(0., -5.), put(0., 15.)], 3. * size, c(0xe05a3c));
+            for s in [-1., 1.] {
+                p.polygon(&oval(s * 2.2, -8., 2.8, 2.8), c(0x7a2c24));
+            }
+        }
+        Bug::Cricket => {
+            for s in [-1., 1.] {
+                let leg = [put(s * 4., 2.), put(s * 10., -4.), put(s * 11., 8.)];
+                p.lines(&leg, 1.8, c(0x4a3424));
+            }
+            p.polygon(&oval(0., 2., 5., 9.), c(0x6a4a30));
+            p.polygon(&oval(0., -7., 4.5, 4.), c(0x4a3424));
+            feelers(p, -9., 9.);
+        }
+    }
+}
+
 fn fish(p: &mut Painter, light: Light, at: (f32, f32), turn: f32, kind: u8) {
     let c = |hex: u32| color(lit(hex, light), 1.);
     let (body, belly, size) = match kind {
@@ -1156,7 +1348,8 @@ mod tests {
         Face::Asleep,
     ];
     const DAY: Light = [1.; 3];
-    const ACTIONS: [Action; 17] = [
+    const ACTIONS: [Action; 18] = [
+        Action::Play(Play::Bugs),
         Action::Build,
         Action::Play(Play::Swing),
         Action::Play(Play::Sand),
@@ -1296,6 +1489,48 @@ mod tests {
                     if i == 8 {
                         assert!(!seen.contains(&data), "{who:?} {catch:?}");
                         seen.push(data);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_hammer_lands_when_it_is_heard() {
+        let mut v = world().get(Who::Nami).clone();
+        v.action = Action::Build;
+        let down = |seconds| Pose::new(&v, seconds).sway() < -1. / 3.;
+        for i in 1..2000 {
+            let (a, b) = (f64::from(i - 1) / 100., f64::from(i) / 100.);
+            let heard = strikes(v.who, a) != strikes(v.who, b);
+            assert_eq!(heard, !down(a) && down(b), "{b}");
+        }
+    }
+
+    #[test]
+    fn every_bug_shows_and_fits() {
+        for who in Who::ALL {
+            let mut v = world().get(who).clone();
+            (v.pos, v.action) = ((900., 600.), Action::Play(Play::Bugs));
+            let mut seen: Vec<Vec<u8>> = vec![];
+            for bug in Bug::ALL {
+                v.bug = Some(bug);
+                for catch in [Catch::Bite, Catch::Landed(0), Catch::Escaped] {
+                    v.catch = Some(catch);
+                    for i in 0..10 {
+                        v.facing_left = i % 2 == 1;
+                        let t = i as f32 / 10. * catch.seconds();
+                        v.left = catch.seconds() - t;
+                        let pose = Pose::new(&v, f64::from(t));
+                        let data = paint(|p| pose.draw(p, DAY));
+                        assert!(
+                            inside(&data, pose.bounds()),
+                            "{who:?} {bug:?} {catch:?} {t}"
+                        );
+                        if i == 1 {
+                            assert!(!seen.contains(&data), "{who:?} {bug:?} {catch:?}");
+                            seen.push(data);
+                        }
                     }
                 }
             }

@@ -9,10 +9,13 @@ use crate::{
     play::Play,
     season::{Festival, Season},
     villager::{Action, Place, Who},
+    visit::{Guest, Visit},
     world::{Weather, World, roads},
 };
 
 const SCREEN: Rect = rect(0., 0., 1920., 1080.);
+/// 音を消すボタン。
+pub const SOUND: Rect = rect(1846., 4., 54., 54.);
 
 /// 島の輪郭。
 const ISLAND: [(f32, f32); 14] = [
@@ -635,7 +638,42 @@ enum Moving {
         alpha: f32,
     },
     Clock(String, bool),
+    /// 音のボタン。真なら消している。
+    Sound(bool),
+    /// クジラ。`t` は来てからの秒数。
+    Whale {
+        x: f32,
+        t: f32,
+        light: Light,
+    },
+    /// はねているイルカ。`turn` は体の向き。
+    Dolphin {
+        x: f32,
+        y: f32,
+        turn: f32,
+        side: f32,
+        light: Light,
+    },
+    /// 海の上に広がる輪。
+    Foam {
+        x: f32,
+        y: f32,
+        r: f32,
+    },
+    Bird {
+        x: f32,
+        y: f32,
+        flap: f32,
+        side: f32,
+        season: Season,
+        light: Light,
+    },
+    /// 鳥の影。
+    Shade(f32, f32),
 }
+
+/// 海のお客さんが顔を出す高さ。
+const SEA: f32 = 985.;
 
 /// 花火の広がる大きさ。
 const BURST: f32 = 92.;
@@ -663,6 +701,12 @@ impl Moving {
             Moving::Moon(x) => around(*x, POND.1 + 8., 44., 24.),
             Moving::Twinkle { x, y, .. } => around(*x, *y, 14., 14.),
             Moving::Clock(..) => rect(24., 20., 760., 64.),
+            Moving::Sound(_) => SOUND,
+            Moving::Whale { x, .. } => rect(x - 130., SEA - 160., 260., 184.),
+            Moving::Dolphin { x, y, .. } => around(*x, *y, 44., 44.),
+            Moving::Foam { x, y, r } => around(*x, *y, r + 3., r * 0.4 + 3.),
+            Moving::Bird { x, y, .. } => around(*x, *y, 60., 46.),
+            Moving::Shade(x, y) => around(*x, *y, 28., 10.),
         }
     }
 
@@ -670,7 +714,12 @@ impl Moving {
     fn flat(&self) -> bool {
         matches!(
             self,
-            Moving::Wave { .. } | Moving::Glint { .. } | Moving::Ripple { .. } | Moving::Moon(_)
+            Moving::Wave { .. }
+                | Moving::Glint { .. }
+                | Moving::Ripple { .. }
+                | Moving::Moon(_)
+                | Moving::Shade(..)
+                | Moving::Foam { .. }
         )
     }
 
@@ -815,6 +864,56 @@ impl Moving {
                     );
                 }
             }
+            Moving::Sound(muted) => {
+                let (x, y) = (SOUND.x + SOUND.w / 2., SOUND.y + SOUND.h / 2.);
+                let ink = color(0xffffff, if *muted { 0.65 } else { 1. });
+                p.circle(x, y, 25., color(0x20405a, 0.28));
+                let horn = [
+                    (x - 14., y - 5.),
+                    (x - 8., y - 5.),
+                    (x, y - 12.),
+                    (x, y + 12.),
+                    (x - 8., y + 5.),
+                    (x - 14., y + 5.),
+                ];
+                p.polygon(&horn, ink);
+                if *muted {
+                    p.lines(&[(x + 5., y - 5.), (x + 15., y + 5.)], 3., ink);
+                    p.lines(&[(x + 5., y + 5.), (x + 15., y - 5.)], 3., ink);
+                } else {
+                    for r in [7., 13.] {
+                        let line: Vec<_> = (-4..=4)
+                            .map(|i| (i as f32 * 0.21).sin_cos())
+                            .map(|(s, k)| (x + 2. + r * k, y + r * s))
+                            .collect();
+                        p.lines(&line, 2.6, ink);
+                    }
+                }
+            }
+            Moving::Whale { x, t, light } => whale(p, *x, *t, *light),
+            Moving::Dolphin {
+                x,
+                y,
+                turn,
+                side,
+                light,
+            } => dolphin(p, (*x, *y), *turn, *side, *light),
+            Moving::Foam { x, y, r } => {
+                let mut ring = ellipse(*x, *y, *r, r * 0.4);
+                ring.push(ring[0]);
+                p.lines(&ring, 2., color(0xffffff, 0.6 * (1. - r / 50.)));
+            }
+            Moving::Bird {
+                x,
+                y,
+                flap,
+                side,
+                season,
+                light,
+            } => bird(p, (*x, *y), *flap, *side, *season, *light),
+            Moving::Shade(x, y) => {
+                p.polygon(&ellipse(*x, *y, 24., 6.), color(0x1c2430, 0.1));
+            }
             Moving::Clock(text, night) => {
                 let hex = if *night { 0xe8eefc } else { 0xffffff };
                 let w = p.measure(26., Face::Regular, text) + 52.;
@@ -843,6 +942,8 @@ pub struct Scene {
     pub card: Option<Card>,
     /// 左上に出す日付と時刻。
     pub label: String,
+    /// 音を消しているか。`None` なら、ボタンを出さない。
+    pub muted: Option<bool>,
 }
 
 impl Default for Scene {
@@ -855,6 +956,7 @@ impl Default for Scene {
             light: [0.; 3],
             card: None,
             label: String::new(),
+            muted: None,
         }
     }
 }
@@ -867,6 +969,257 @@ fn wave(seconds: f64, rate: f64, phase: f64) -> f32 {
 fn hash(i: u64) -> f32 {
     let v = i.wrapping_mul(0x9e37_79b9_7f4a_7c15);
     ((v ^ v >> 29).wrapping_mul(0xbf58_476d_1ce4_e5b9) >> 40) as f32 / (1u64 << 24) as f32
+}
+
+fn whale(p: &mut Painter, x: f32, t: f32, light: Light) {
+    let c = |hex: u32| color(lit(hex, light), 1.);
+    let white = |alpha: f32| color(lit(0xffffff, light), alpha);
+    let ease = |from: f32, to: f32| ((t - from) / (to - from)).clamp(0., 1.);
+    // 浮かんで、しばらくして、頭からもぐる
+    let up = ease(0., 3.).min(1. - ease(21., 24.));
+    let smooth = up * up * (3. - 2. * up);
+    let high = 62. * smooth + 2. * (t * 1.6).sin() * smooth;
+    // 水面より上だけの形
+    let dome = |rx: f32, ry: f32, dx: f32| -> Vec<(f32, f32)> {
+        (0..=24)
+            .map(|i| (i as f32 / 24. * std::f32::consts::PI).sin_cos())
+            .map(|(s, k)| (x + dx - rx * k, SEA - ry.max(0.) * s))
+            .collect()
+    };
+    let foam = 1. - ease(27., 30.);
+    p.polygon(&ellipse(x, SEA + 2., 112., 15.), white(0.28 * foam));
+    if high > 1. {
+        p.polygon(&dome(92., high, 0.), c(0x4f78a8));
+        p.polygon(&dome(80., high * 0.3, -6.), c(0xdfeaf4));
+        if smooth > 0.7 {
+            let y = SEA - high * 0.42;
+            p.circle(x - 58., y, 4.6, c(0x26344a));
+            p.circle(x - 59.5, y - 1.5, 1.6, c(0xffffff));
+            p.polygon(
+                &ellipse(x - 46., y + 9., 8., 4.),
+                color(lit(0xf49aa8, light), 0.6),
+            );
+        }
+    }
+    // しおふき
+    for start in [4., 12.] {
+        let age = t - start;
+        if (0. ..2.6).contains(&age) {
+            let power = (age / 0.4).min(1.) * (1. - ((age - 1.6) / 1.).clamp(0., 1.));
+            let top = SEA - high;
+            for s in [-1., 1.] {
+                let line: Vec<_> = (0..=8)
+                    .map(|i| i as f32 / 8.)
+                    .map(|k| {
+                        (
+                            x + s * 34. * k,
+                            top - 78. * power * (1.7 * k).sin() * (1.5 - 0.5 * k),
+                        )
+                    })
+                    .collect();
+                p.lines(&line, 7., white(0.85 * power));
+            }
+            for i in 0..8u64 {
+                let k = (age * 1.3 + hash(i + 30)).fract();
+                let dx = (hash(i + 20) - 0.5) * 84. * (0.4 + 0.6 * k);
+                let y = top - 84. * power * (1. - k * k);
+                p.circle(x + dx, y, 3.2, white(0.8 * power));
+            }
+        }
+    }
+    // もぐるとき、しっぽが上がる
+    let tail = ease(22.5, 24.5).min(1. - ease(26., 28.));
+    if tail > 0. {
+        let (bx, by) = (x + 48., SEA - 74. * tail);
+        let stem = [
+            (bx - 24., SEA),
+            (bx - 5., by + 4.),
+            (bx + 5., by + 4.),
+            (bx + 24., SEA),
+        ];
+        p.polygon(&stem, c(0x4f78a8));
+        for s in [-1., 1.] {
+            let fin = [
+                (bx, by + 14.),
+                (bx + s * 20., by + 3.),
+                (bx + s * 44., by - 12.),
+                (bx + s * 30., by - 14.),
+                (bx + s * 10., by - 8.),
+                (bx, by - 2.),
+            ];
+            p.polygon(&fin, c(0x436a98));
+        }
+    }
+    for (dx, w) in [(-70., 46.), (0., 60.), (66., 44.)] {
+        let drift = (t * 1.3 + dx).sin() * 4.;
+        let r = rect(x + dx - w / 2. + drift, SEA - 1., w, 5.);
+        p.pills(&[r], white(0.7 * foam * ease(0., 1.)));
+    }
+}
+
+fn dolphin(p: &mut Painter, at: (f32, f32), turn: f32, side: f32, light: Light) {
+    let c = |hex: u32| color(lit(hex, light), 1.);
+    let (s, k) = turn.sin_cos();
+    let put = |x: f32, y: f32| (at.0 + side * (x * k - y * s), at.1 + x * s + y * k);
+    let shape = |list: &[(f32, f32)]| -> Vec<_> { list.iter().map(|(x, y)| put(*x, *y)).collect() };
+    let oval = |x: f32, y: f32, rx: f32, ry: f32| shape(&ellipse(x, y, rx, ry));
+    let (back, belly) = (c(0x6a8cb4), c(0xe6eff6));
+    p.polygon(
+        &shape(&[(-20., 0.), (-37., -10.), (-31., 0.), (-37., 10.)]),
+        back,
+    );
+    p.polygon(&shape(&[(-7., -7.), (-9., -19.), (6., -8.)]), back);
+    p.polygon(&oval(0., 0., 26., 10.), back);
+    p.polygon(&oval(27., 2., 9., 3.4), back);
+    p.polygon(&oval(3., 4.5, 19., 5.), belly);
+    p.polygon(&shape(&[(4., 6.), (-3., 17.), (11., 8.)]), back);
+    let eye = put(17., -2.);
+    p.circle(eye.0, eye.1, 2., c(0x26344a));
+}
+
+fn bird(p: &mut Painter, (x, y): (f32, f32), flap: f32, s: f32, season: Season, light: Light) {
+    let c = |hex: u32| color(lit(hex, light), 1.);
+    let (body, wing, beak) = match season {
+        Season::Winter => (0xffffff, 0xe8eef6, 0xf2b84a),
+        Season::Autumn => (0x9a7c5e, 0x7c6248, 0xe89a4a),
+        _ => (0x34466a, 0x2a3856, 0x34466a),
+    };
+    // 遠くのテレビでも見える大きさにする
+    let z = 1.5;
+    let s = s * z;
+    let tip = -24. * flap * z;
+    let far = [
+        (x + s * 7., y - 2. * z),
+        (x - s * 3., y - 2. * z),
+        (x - s * 4., y + tip * 0.8),
+    ];
+    p.polygon(&far, c(mix(wing, 0x3a4a60, 0.2)));
+    let small = !matches!(season, Season::Autumn | Season::Winter);
+    if small {
+        // つばめの、ふたつに分かれた尾
+        for dy in [-5., 4.] {
+            p.lines(
+                &[(x - s * 8., y), (x - s * 24., y + dy * z)],
+                2.4 * z,
+                c(body),
+            );
+        }
+        p.polygon(&ellipse(x, y, 11. * z, 4.2 * z), c(body));
+        p.polygon(
+            &ellipse(x + s * 2., y + 2. * z, 7.5 * z, 2.4 * z),
+            c(0xffffff),
+        );
+        p.circle(x + s * 11., y - 1. * z, 4. * z, c(body));
+        p.circle(x + s * 12., y + 1.2 * z, 1.8 * z, c(0xd8604a));
+    } else {
+        p.polygon(
+            &[
+                (x - s * 9., y - 3. * z),
+                (x - s * 21., y),
+                (x - s * 9., y + 3. * z),
+            ],
+            c(wing),
+        );
+        p.polygon(&ellipse(x, y, 13. * z, 5.4 * z), c(body));
+        p.lines(
+            &[(x + s * 9., y - 1. * z), (x + s * 25., y - 4. * z)],
+            4. * z,
+            c(body),
+        );
+        p.circle(x + s * 26., y - 4. * z, 3.8 * z, c(body));
+        p.polygon(
+            &[
+                (x + s * 28., y - 6. * z),
+                (x + s * 36., y - 3. * z),
+                (x + s * 28., y - 2. * z),
+            ],
+            c(beak),
+        );
+    }
+    let near = [
+        (x + s * 6., y),
+        (x - s * 6., y),
+        (x - s * 11., y + tip),
+        (x - s * 2., y + tip * 0.75),
+    ];
+    p.polygon(&near, c(wing));
+}
+
+/// 海と空のお客さん。
+fn visitors(list: &mut Vec<Moving>, guest: Guest, season: Season, light: Light) {
+    let side = if guest.left { 1. } else { -1. };
+    let sea = if guest.left { 140. } else { 1780. };
+    // なめらかに見える中で、いちばん少ない描き直しにする
+    let at = |rate: f32| (guest.age * rate).floor() / rate;
+    match guest.visit {
+        Visit::Whale => {
+            let t = at(15.);
+            list.push(Moving::Whale { x: sea, t, light });
+        }
+        Visit::Dolphins => {
+            for i in 0..3u8 {
+                // 3 頭が、少しずつおくれてとぶ
+                let t = at(30.) - 1.5 - f32::from(i) * 0.28;
+                let (jump, age) = ((t / 3.).floor(), t.rem_euclid(3.));
+                if !(0. ..5.).contains(&jump) {
+                    continue;
+                }
+                let x0 = sea - side * 78. + side * f32::from(i) * 36.;
+                let y0 = SEA - 6. - f32::from(i) * 24.;
+                let far = 112.;
+                if age < 1.1 {
+                    let k = age / 1.1;
+                    list.push(Moving::Dolphin {
+                        x: x0 + side * far * k,
+                        y: y0 - 4. * 84. * k * (1. - k),
+                        turn: -1. + 2. * k,
+                        side,
+                        light,
+                    });
+                }
+                for (start, x) in [(0., x0), (1.1, x0 + side * far)] {
+                    let k = (age - start) / 0.9;
+                    if (0. ..1.).contains(&k) {
+                        list.push(Moving::Foam {
+                            x,
+                            y: y0 + 6.,
+                            r: 10. + 32. * k,
+                        });
+                    }
+                }
+            }
+        }
+        Visit::Birds => {
+            let t = at(20.);
+            let head = if guest.left { -70. } else { 1990. };
+            for i in 0..9i32 {
+                // 先頭から、V の字に並ぶ
+                let (back, arm) = ((i + 1) / 2, if i % 2 == 0 { 1. } else { -1. });
+                let back = back as f32;
+                let x = head + side * (t * 98. - back * 66.);
+                if !(-70. ..1990.).contains(&x) {
+                    continue;
+                }
+                let bob = (t * 1.1 + i as f32).sin() * 5.;
+                let y = 250. + t * 5. + arm * back * 40. + bob;
+                let rate = if matches!(season, Season::Autumn | Season::Winter) {
+                    6.
+                } else {
+                    11.
+                };
+                let flap = (t * rate + i as f32 * 0.8).sin();
+                list.push(Moving::Shade(x, y + 130.));
+                list.push(Moving::Bird {
+                    x,
+                    y,
+                    flap,
+                    side,
+                    season,
+                    light,
+                });
+            }
+        }
+    }
 }
 
 /// 季節と行事の、動くもの。
@@ -1065,6 +1418,9 @@ impl Scene {
             }
         }
         festive(&mut list, look, world.weather, night, seconds, light);
+        if let Some(guest) = world.guest {
+            visitors(&mut list, guest, look.season, light);
+        }
         let wet = world.weather.wet();
         let dressed = |v| Pose::new(v, seconds).dress(v.gear(wet), look.festival);
         for v in &world.villagers {
@@ -1079,6 +1435,7 @@ impl Scene {
             }
         }
         list.push(Moving::Clock(self.label.clone(), night));
+        list.extend(self.muted.map(Moving::Sound));
         let bubbles = world.villagers.iter();
         let mut bubbles: Vec<_> = bubbles
             .filter_map(|v| Some(Bubbles::new(v, seconds)?.above(&dressed(v))))
@@ -1324,6 +1681,39 @@ mod tests {
     #[test]
     fn partial_draw_matches_on_festival_nights() {
         check_days(20.5);
+    }
+
+    #[test]
+    fn partial_draw_matches_while_guests_come_and_go() {
+        for (day, visit) in [(110, 0), (290, 0), (20, 0), (110, 1), (200, 2)] {
+            for left in [true, false] {
+                let visit = Visit::ALL[visit];
+                let clock = Clock { day, hour: 12. };
+                let mut w = World::new(clock, 11);
+                w.fixed = Some(Weather::Cloudy);
+                let (mut s, mut partial) = (Scene::default(), Canvas::new());
+                partial.draw(&mut s, &w, 0., true);
+                let plain = partial.0.data().to_vec();
+                for i in 0..24 {
+                    let age = visit.seconds() * i as f32 / 24.;
+                    w.guest = Some(Guest { visit, age, left });
+                    s.muted = Some(i % 3 == 0);
+                    partial.draw(&mut s, &w, 0., false);
+                    let mut whole = Canvas::new();
+                    let mut fresh = Scene {
+                        muted: s.muted,
+                        ..Scene::default()
+                    };
+                    whole.draw(&mut fresh, &w, 0., true);
+                    let same = partial.0.data() == whole.0.data();
+                    assert!(same, "{visit:?} {day} {left} {age}");
+                }
+                assert!(partial.0.data() != plain);
+                (w.guest, s.muted) = (None, None);
+                partial.draw(&mut s, &w, 0., false);
+                assert!(partial.0.data() == plain, "{visit:?} leaves nothing");
+            }
+        }
     }
 
     #[test]

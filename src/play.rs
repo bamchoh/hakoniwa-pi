@@ -15,10 +15,11 @@ pub enum Play {
     Read,
     Puddle,
     Snow,
+    Bugs,
 }
 
 impl Play {
-    pub const ALL: [Play; 7] = [
+    pub const ALL: [Play; 8] = [
         Play::Swing,
         Play::Sand,
         Play::Ball,
@@ -26,6 +27,7 @@ impl Play {
         Play::Read,
         Play::Puddle,
         Play::Snow,
+        Play::Bugs,
     ];
 
     /// この天気でできるか。`snow` は積もった雪 (0〜1)。
@@ -33,7 +35,7 @@ impl Play {
         match self {
             Play::Puddle => weather == Weather::Rain,
             Play::Snow => snow > 0.3 && weather != Weather::Rain,
-            Play::Sand => !weather.wet() && snow == 0.,
+            Play::Sand | Play::Bugs => !weather.wet() && snow == 0.,
             _ => !weather.wet(),
         }
     }
@@ -42,7 +44,7 @@ impl Play {
     pub fn seats(self) -> usize {
         match self {
             Play::Swing => 1,
-            Play::Sand | Play::Ball => 2,
+            Play::Sand | Play::Ball | Play::Bugs => 2,
             _ => 4,
         }
     }
@@ -52,6 +54,7 @@ impl Play {
             Play::Swing => Place::Swing,
             Play::Sand => Place::Sandbox,
             Play::Read => Place::Tree,
+            Play::Bugs => Place::Meadow,
             _ => Place::Plaza,
         }
     }
@@ -66,6 +69,7 @@ impl Play {
             Play::Read => [0., -0.2, 0., 0.35],
             Play::Puddle => [0., 0.4, -0.5, 0.05],
             Play::Snow => [0.15, 0.4, -0.3, 0.1],
+            Play::Bugs => [-0.05, 0.3, 0.3, 0.1],
         };
         [mochi, sora, tsumugi, nami][who as usize]
     }
@@ -80,6 +84,7 @@ impl Play {
             Play::Read => "どくしょ",
             Play::Puddle => "水たまりあそび",
             Play::Snow => "雪あそび",
+            Play::Bugs => "虫とり",
         }
     }
 
@@ -98,6 +103,7 @@ impl Play {
             Play::Read => "木の下で絵本を読んでいる",
             Play::Puddle => "水たまりでぴょんぴょん遊んでいる",
             Play::Snow => "雪玉をころがして遊んでいる",
+            Play::Bugs => "草むらであみを持って虫をさがしている",
         }
     }
 
@@ -138,6 +144,11 @@ impl Play {
                 "雪玉をころがして遊んだ。",
                 "大きな雪玉をころがした",
                 &["雪"],
+            ),
+            Play::Bugs => (
+                "草むらで虫とりをした。",
+                "草むらで虫とりをした",
+                &["虫", "草むら"],
             ),
         }
     }
@@ -231,6 +242,18 @@ impl Play {
                     "雪だるまの頭に、ちょうどいいです。",
                     "まんまるに、ととのえます。",
                 ],
+            ],
+            Play::Bugs => [
+                ["虫さん、どこにいるんだも。", "そうっと、あるくんだも。"],
+                [
+                    "どんな虫がいるかな、わくわくするね。",
+                    "葉っぱのうら、見てみるよ。",
+                ],
+                [
+                    "うごくものは、見のがさないにゃ。",
+                    "しずかに、しのびよるにゃ。",
+                ],
+                ["見たら、にがしてあげます。", "草のかげを、さがしてみます。"],
             ],
         };
         [mochi, sora, tsumugi, nami][who as usize]

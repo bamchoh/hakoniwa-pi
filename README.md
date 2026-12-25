@@ -54,11 +54,15 @@ lsblk -o NAME,SIZE,TRAN,MODEL    # USB メモリの名前を必ず確かめる
 sudo mkfs.ext4 -L HAKONIWA -E root_owner=$(id -u hakoniwa):$(id -g hakoniwa) /dev/sdX1
 ```
 
+右上のボタンか `m` キーで音を消せる。次に始めたときも、そのまま。
+
 | 引数 | 意味 |
 |---|---|
 | `--llm DIR` | `llama-server` と `.gguf` のあるフォルダ。なければ、用意した文で話す |
 | `--claude FILE` | Claude API のキーを書いたファイル。なければネットにはつながない |
 | `--place FILE` | 「緯度 経度」を書いたファイル。15 分ごとに、その場所の本当の天気と気温に合わせる。なければ島だけの天気 |
+| `--sound DEVICE` | 音を出す先 (ALSA の名前)。`auto` なら、つながっている HDMI の画面。なければ音もボタンもない |
+| `--visit birds\|whale\|dolphins` | いつもそのお客さんを呼ぶ (見本用) |
 | `--data DIR` | 記憶 (`memory.json`) を残すフォルダ。先に作っておく。なければ、終わると忘れる |
 | `--time 14.5` | 始まりの時刻 |
 | `--date 2026-10-31` | 始まりの日付。季節と行事の見た目を確かめるときに使う |

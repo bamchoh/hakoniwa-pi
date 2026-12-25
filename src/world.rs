@@ -1,10 +1,12 @@
 //! 島の進行。描画も言語モデルも知らない。
 use serde::{Deserialize, Serialize};
 
+use crate::bug::Bug;
 use crate::island::{Crop, Island, Work};
 use crate::play::Play;
 use crate::season::{Festival, festival, season};
 use crate::villager::{Action, Bubble, Catch, Needs, Place, Villager, Who};
+use crate::visit::{Guest, NOTICE, Visit};
 
 /// 歩く速さ (画素/秒)。
 pub const WALK: f32 = 42.;
@@ -65,6 +67,10 @@ pub enum EventKind {
     Built(Work),
     /// 行事を楽しんだ。
     Enjoyed(Festival),
+    /// 虫をつかまえた。にげられたら `None`。
+    Caught(Option<Bug>),
+    /// 島の外から来たお客さんを見た。
+    Saw(Visit),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -87,6 +93,13 @@ pub struct World {
     pub snow: f32,
     /// 日をまたいで育つもの。
     pub island: Island,
+    /// 海や空に来ているお客さん。
+    pub guest: Option<Guest>,
+    /// いつもこのお客さんを呼ぶ (見本用)。
+    pub invited: Option<Visit>,
+    /// 次のお客さんまでの秒数。
+    until_guest: f32,
+    guests: Rng,
     /// 行事を最後に楽しんだ日。
     enjoyed: [i32; 4],
     /// 相手の選びやすさ。0〜100。
@@ -117,7 +130,7 @@ impl Rng {
 }
 
 /// 道の交わる所と、場所の前。
-const NODES: [(f32, f32); 17] = [
+const NODES: [(f32, f32); 18] = [
     (400., 480.),
     (760., 410.),
     (1160., 410.),
@@ -135,6 +148,7 @@ const NODES: [(f32, f32); 17] = [
     (650., 520.),
     (1395., 533.),
     (735., 950.),
+    (1010., 715.),
 ];
 const ROADS: [(usize, usize); 17] = [
     (0, 4),
@@ -157,7 +171,7 @@ const ROADS: [(usize, usize); 17] = [
 ];
 
 /// 絵には描かない、草の上の近道。
-const TRAILS: [(usize, usize); 5] = [(5, 13), (4, 14), (3, 15), (6, 15), (10, 16)];
+const TRAILS: [(usize, usize); 6] = [(5, 13), (4, 14), (3, 15), (6, 15), (10, 16), (7, 17)];
 
 fn links() -> impl Iterator<Item = &'static (usize, usize)> {
     ROADS.iter().chain(&TRAILS)
@@ -177,6 +191,7 @@ fn node(place: Place) -> usize {
         Place::Tree => 10,
         Place::Swing => 11,
         Place::Sandbox => 12,
+        Place::Meadow => 17,
         Place::Site(Work::FlowerBed) => 13,
         Place::Site(Work::Bench) => 14,
         Place::Site(Work::Birdhouse) => 15,
@@ -197,6 +212,7 @@ pub fn spot(place: Place, who: Who) -> (f32, f32) {
         // 乗る子が真ん中。順番にしか来ない
         Place::Swing => (0., 24.),
         Place::Sandbox => [(-84., 0.), (-32., 36.), (34., 36.), (86., 2.)][who as usize],
+        Place::Meadow => [(-85., 4.), (45., 30.), (-20., 40.), (100., -8.)][who as usize],
         Place::Site(Work::Lanterns) => {
             [(-125., 14.), (-50., 38.), (52., 30.), (125., 2.)][who as usize]
         }
@@ -298,6 +314,7 @@ impl World {
                 thinking: 0.,
                 cheer: 0.,
                 catch: None,
+                bug: None,
                 harvest: None,
                 facing_left: false,
                 place,
@@ -316,6 +333,10 @@ impl World {
             real: None,
             snow: 0.,
             island: Island::new(clock.time(), season(clock.day)),
+            guest: None,
+            invited: None,
+            until_guest: 180. + 240. * Rng::new(seed ^ 0xb1d).next(),
+            guests: Rng::new(seed ^ 0xb1d5),
             enjoyed: [i32::MIN; 4],
             friendship: [[30; 4]; 4],
             seed,
@@ -425,10 +446,13 @@ impl World {
                 }
             }
         }
+        self.welcome(dt, &mut kinds);
         for (who, kind) in &kinds {
             let joy = matches!(
                 kind,
                 EventKind::Fished(true)
+                    | EventKind::Caught(Some(_))
+                    | EventKind::Saw(_)
                     | EventKind::Enjoyed(_)
                     | EventKind::Built(_)
                     | EventKind::Harvested(_)
@@ -444,6 +468,52 @@ impl World {
             kind,
         };
         kinds.into_iter().map(event).collect()
+    }
+
+    /// お客さんを迎え、見送る。
+    fn welcome(&mut self, dt: f32, kinds: &mut Vec<(Who, EventKind)>) {
+        if let Some(guest) = &mut self.guest {
+            let before = guest.age;
+            guest.age += dt;
+            let Guest { visit, age, .. } = *guest;
+            if before < NOTICE && age >= NOTICE {
+                let looking = self
+                    .villagers
+                    .iter()
+                    .filter(|v| !v.indoors() && v.action != Action::Sleep && v.catch.is_none());
+                kinds.extend(looking.map(|v| (v.who, EventKind::Saw(visit))));
+            }
+            if age >= visit.seconds() {
+                self.guest = None;
+                self.until_guest = match self.invited {
+                    Some(_) => 10.,
+                    None => self.guests.between(600., 1500.),
+                };
+            }
+            return;
+        }
+        self.until_guest -= dt;
+        let first = self.invited.is_some() && self.until_guest > 10.;
+        if first {
+            self.until_guest = 3.;
+        }
+        if self.until_guest > 0. {
+            return;
+        }
+        let (weather, hour) = (self.weather, self.clock.hour);
+        let able: Vec<_> = match self.invited {
+            Some(visit) => vec![visit],
+            None => Visit::ALL
+                .into_iter()
+                .filter(|v| v.fits(weather, hour))
+                .collect(),
+        };
+        let i = (self.guests.next() * able.len() as f32) as usize;
+        self.guest = able.get(i).map(|visit| Guest {
+            visit: *visit,
+            age: 0.,
+            left: self.guests.next() < 0.5,
+        });
     }
 
     fn live(&mut self, who: Who, dt: f32, kinds: &mut Vec<(Who, EventKind)>) {
@@ -550,17 +620,31 @@ impl World {
         }
     }
 
-    /// 釣りを次の場面へ進める。まだ続けるなら true。
+    /// 釣りか虫とりを次の場面へ進める。まだ続けるなら true。
     fn fishing(&mut self, who: Who, kinds: &mut Vec<(Who, EventKind)>) -> bool {
         let v = self.get(who);
-        if v.plan != Action::Fish {
+        let net = v.plan == Action::Play(Play::Bugs);
+        if v.plan != Action::Fish && !net {
             return false;
         }
+        let bug = v.bug;
         let catch = match v.catch {
-            None => Some(Catch::Bite),
+            None => {
+                if net {
+                    let list = Bug::of(season(self.clock.day));
+                    let i = (self.rng.next() * list.len() as f32) as usize;
+                    self.edit(who).bug = list.get(i).copied();
+                }
+                Some(Catch::Bite)
+            }
             Some(Catch::Bite) => {
                 let landed = self.rng.next() < 0.6;
-                kinds.push((who, EventKind::Fished(landed)));
+                let kind = if net {
+                    EventKind::Caught(bug.filter(|_| landed))
+                } else {
+                    EventKind::Fished(landed)
+                };
+                kinds.push((who, kind));
                 Some(if landed {
                     Catch::Landed((self.rng.next() * 4.) as u8 % 4)
                 } else {
@@ -571,7 +655,11 @@ impl World {
         };
         // 見せ場が終わったら、もう一度投げるか、やめる
         let again = catch.is_some() || self.rng.next() < 0.5;
-        let wait = self.rng.between(50., 120.);
+        let wait = if net {
+            self.rng.between(25., 50.)
+        } else {
+            self.rng.between(50., 120.)
+        };
         let v = self.edit(who);
         v.catch = catch;
         if again {
@@ -652,9 +740,9 @@ impl World {
             Action::Sunbathe => Some(EventKind::Sunbathed),
             Action::Chat(other) => Some(EventKind::Chatted(other)),
             Action::Walk => Some(EventKind::Walked),
+            // 釣りと虫とりの結果は、そのたびに伝えてある
+            Action::Fish | Action::Play(Play::Bugs) | Action::Idle | Action::Sleep => None,
             Action::Play(play) => Some(EventKind::Played(play)),
-            // 釣りの結果は、そのたびに伝えてある
-            Action::Fish | Action::Idle | Action::Sleep => None,
         };
         kinds.extend(kind.map(|kind| (who, kind)));
         self.edit(who).last = plan;
@@ -771,6 +859,7 @@ impl World {
             Action::Eat => (50., 90.),
             Action::Sunbathe => (120., 280.),
             Action::Walk => (5., 15.),
+            Action::Play(Play::Bugs) => (25., 50.),
             Action::Play(_) => (60., 150.),
             Action::Build => (120., 240.),
             _ => (10., 28.),
@@ -778,7 +867,7 @@ impl World {
         let left = self.rng.between(low, high);
         let v = self.edit(who);
         (v.plan, v.left, v.place) = (action, left, place);
-        (v.catch, v.harvest) = (None, None);
+        (v.catch, v.bug, v.harvest) = (None, None, None);
         if action == Action::Idle && place == here && v.route.is_empty() {
             v.action = Action::Idle;
             return;
@@ -819,6 +908,78 @@ mod tests {
             let events = w.step(0.1, clock);
             look(w, &events);
         }
+    }
+
+    #[test]
+    fn guests_come_now_and_then_and_are_noticed() {
+        let mut w = World::new(at(8.), 3);
+        w.fixed = Some(Weather::Sunny);
+        let (mut came, mut saw) = (vec![], HashSet::new());
+        let mut here = false;
+        live(&mut w, 8., 10., |w, events| {
+            if let Some(guest) = w.guest
+                && !here
+            {
+                came.push((w.clock.hour, guest.visit));
+            }
+            here = w.guest.is_some();
+            for e in events {
+                if let EventKind::Saw(visit) = e.kind {
+                    saw.insert(visit);
+                }
+            }
+        });
+        // 始まってすぐに 1 度、あとは 10〜25 分おき
+        assert!(came[0].0 < 8.2, "{came:?}");
+        assert!((22..=60).contains(&came.len()), "{}", came.len());
+        for pair in came.windows(2) {
+            assert!(pair[1].0 - pair[0].0 > 0.16, "{pair:?}");
+        }
+        assert_eq!(saw.len(), 3, "{saw:?}");
+    }
+
+    #[test]
+    fn birds_stay_away_in_rain_and_at_night() {
+        for (hour, weather) in [(12., Weather::Rain), (22., Weather::Sunny)] {
+            let mut w = World::new(at(hour), 3);
+            w.fixed = Some(weather);
+            let mut came = HashSet::new();
+            for _ in 0..200_000 {
+                w.step(0.1, at(hour));
+                came.extend(w.guest.map(|g| g.visit));
+            }
+            assert!(came.contains(&Visit::Whale));
+            assert!(!came.contains(&Visit::Birds), "{hour}");
+        }
+    }
+
+    #[test]
+    fn bugs_are_caught_by_season_and_never_in_the_rain() {
+        // 4 月、7 月、10 月、1 月
+        for day in [100, 200, 290, 375] {
+            let clock = |hour| Clock { day, hour };
+            let mut w = World::new(clock(8.), 5);
+            w.fixed = Some(Weather::Sunny);
+            let (mut caught, mut lost) = (HashSet::new(), 0);
+            for i in 0..400_000 {
+                for e in w.step(0.1, clock(8. + (i % 360_000) as f32 / 36_000.)) {
+                    match e.kind {
+                        EventKind::Caught(Some(bug)) => {
+                            caught.insert(bug);
+                        }
+                        EventKind::Caught(None) => lost += 1,
+                        _ => {}
+                    }
+                }
+            }
+            let there: HashSet<_> = Bug::of(season(day)).iter().copied().collect();
+            assert_eq!(caught, there, "{day}");
+            assert!(lost > 0);
+        }
+        for weather in [Weather::Rain, Weather::Snow] {
+            assert!(!Play::Bugs.fits(weather, 0.));
+        }
+        assert!(!Play::Bugs.fits(Weather::Sunny, 0.2));
     }
 
     #[test]
@@ -893,7 +1054,7 @@ mod tests {
     fn a_sunny_day_is_full_of_play() {
         let seen: HashSet<_> = plays(Weather::Sunny, 2);
         let kinds: HashSet<_> = seen.iter().map(|s| s.1).collect();
-        assert_eq!(kinds.len(), 5, "{seen:?}");
+        assert_eq!(kinds.len(), 6, "{seen:?}");
         for who in Who::ALL {
             assert!(seen.iter().filter(|s| s.0 == who).count() >= 3, "{seen:?}");
         }
@@ -1054,8 +1215,13 @@ mod tests {
                 }
             }
             for v in &w.villagers {
+                let netting = v.action == Action::Play(Play::Bugs);
+                assert_eq!(
+                    v.bug.is_some() && v.catch.is_some(),
+                    netting && v.catch.is_some()
+                );
                 assert!(
-                    v.catch.is_none() || v.action == Action::Fish,
+                    v.catch.is_none() || v.action == Action::Fish || netting,
                     "{:?}",
                     v.action
                 );

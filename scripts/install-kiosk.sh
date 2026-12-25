@@ -22,7 +22,7 @@ case ${1:-} in
     command -v cage >/dev/null || { apt-get update -qq; apt-get install -y cage; }
     id hakoniwa &>/dev/null || useradd --system --create-home \
       --home-dir /var/lib/hakoniwa --shell /usr/sbin/nologin hakoniwa
-    usermod -aG video,render,input hakoniwa
+    usermod -aG video,render,input,audio hakoniwa
     # USB メモリがないときの置き場所にもなる
     install -d -o hakoniwa -g hakoniwa "$data"
     install -d "$opt/fonts"

@@ -11,17 +11,21 @@ use jiff::{
 };
 
 use crate::{
+    bug::Bug,
     card::{self, Card},
     chara,
     island::Work,
     memory::{DiaryPage, Memory},
     paint::{Painter, Rect},
-    scene::Scene,
-    season::{date, festival},
+    scene::{self, Scene},
+    season::{date, festival, season},
     shell::{Input, Screen},
     sky::Sky,
+    sound::{Cue, Mood},
+    speaker::Speaker,
     talk::{Director, Topic, accept, fallback, prompt},
-    villager::{Action, Place, Who},
+    villager::{Action, Catch, Place, Who},
+    visit::Visit,
     voice::Voice,
     world::{Clock, Event, EventKind, Weather, World},
 };
@@ -47,6 +51,20 @@ pub struct Options {
     pub claude: Option<PathBuf>,
     /// 緯度と経度を書いたファイル。
     pub place: Option<PathBuf>,
+    /// 音を出す先。`auto` なら画面。`none` ならボタンだけ出す。
+    pub sound: Option<String>,
+    /// いつもこのお客さんを呼ぶ (見本用)。
+    pub visit: Option<Visit>,
+}
+
+/// 前に見た様子。変わったときに音を鳴らす。
+#[derive(Default)]
+struct Heard {
+    catches: [Option<Catch>; 4],
+    said: [Option<String>; 4],
+    strikes: [i64; 4],
+    guest: bool,
+    card: Option<Who>,
 }
 
 pub struct App {
@@ -56,6 +74,12 @@ pub struct App {
     director: Director,
     voice: Voice,
     sky: Option<Sky>,
+    /// 音のボタンを出すか。
+    audible: bool,
+    speaker: Option<Speaker>,
+    heard: Heard,
+    /// 今回鳴らす音。
+    pub cues: Vec<Cue>,
     celsius: Option<f32>,
     /// 言語モデルに頼んでいること。
     pending: Option<Topic>,
@@ -86,6 +110,7 @@ impl App {
             world.weather = weather;
             world.snow = if weather == Weather::Snow { 1. } else { 0. };
         }
+        world.invited = options.visit;
         let mut app = Self {
             world,
             memory: Memory::default(),
@@ -97,6 +122,10 @@ impl App {
                     .map_err(|error| log::warn!("no real weather: {error}"))
                     .ok()
             }),
+            audible: options.sound.is_some(),
+            speaker: None,
+            heard: Heard::default(),
+            cues: vec![],
             celsius: None,
             pending: None,
             data: options.data,
@@ -117,6 +146,11 @@ impl App {
         }
         app.remember_friends();
         app.scene.label = app.label(clock);
+        app.scene.muted = app.audible.then_some(app.memory.muted);
+        app.speaker = options
+            .sound
+            .filter(|device| device != "none")
+            .map(|device| Speaker::start(device, app.mood()));
         app
     }
 
@@ -163,7 +197,83 @@ impl App {
     }
 
     pub fn click(&mut self, x: f32, y: f32) {
-        self.clicks.push((x, y));
+        if self.audible && scene::SOUND.contains(x, y) {
+            self.mute();
+        } else {
+            self.clicks.push((x, y));
+        }
+    }
+
+    /// 音を消すか、戻す。次に始めたときも同じにする。
+    fn mute(&mut self) {
+        self.memory.muted = !self.memory.muted;
+        self.saved = f64::MIN;
+    }
+
+    fn mood(&self) -> Mood {
+        let clock = self.world.clock;
+        Mood {
+            hour: clock.hour,
+            weather: self.world.weather,
+            season: season(clock.day),
+            festival: festival(clock.day),
+            muted: self.memory.muted,
+        }
+    }
+
+    /// 前と変わった所から、鳴らす音を決める。
+    fn listen(&mut self, events: &[Event], now: f64) {
+        let mut cues: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e.kind {
+                EventKind::Fished(true) | EventKind::Caught(Some(_)) => Some(Cue::Caught),
+                EventKind::Fished(false) | EventKind::Caught(None) => Some(Cue::Lost),
+                EventKind::Harvested(_) => Some(Cue::Harvest),
+                EventKind::Built(_) => Some(Cue::Built),
+                _ => None,
+            })
+            .collect();
+        for v in &self.world.villagers {
+            let i = v.who as usize;
+            if v.catch == Some(Catch::Bite) && self.heard.catches[i] != v.catch {
+                cues.push(Cue::Found);
+            }
+            self.heard.catches[i] = v.catch;
+            let said = v.bubble.as_ref().map(|b| &b.text);
+            if said != self.heard.said[i].as_ref() {
+                cues.extend(said.map(|_| Cue::Talk(v.who)));
+                self.heard.said[i] = said.cloned();
+            }
+            // 絵の金づちが板に当たるとき
+            let strike = chara::strikes(v.who, now);
+            if v.action == Action::Build && strike != self.heard.strikes[i] {
+                cues.push(Cue::Hammer);
+            }
+            self.heard.strikes[i] = strike;
+        }
+        let guest = self.world.guest;
+        if !self.heard.guest {
+            cues.extend(guest.map(|g| Cue::Visit(g.visit)));
+        }
+        self.heard.guest = guest.is_some();
+        let card = self.open.map(|o| o.0);
+        if card != self.heard.card {
+            cues.push(Cue::Click);
+            self.heard.card = card;
+        }
+        // 4 匹で喜んでも、音は 1 度
+        let mut once: Vec<Cue> = vec![];
+        for cue in cues {
+            if !once.contains(&cue) {
+                once.push(cue);
+            }
+        }
+        self.cues = once;
+        self.scene.muted = self.audible.then_some(self.memory.muted);
+        if let Some(speaker) = &self.speaker {
+            speaker.set(self.mood());
+            self.cues.iter().for_each(|cue| speaker.play(*cue));
+        }
     }
 
     /// `now` 秒まで進める。
@@ -176,6 +286,7 @@ impl App {
         if !events.is_empty() {
             events.iter().for_each(|e| self.memory.record(e));
             events.iter().for_each(|e| self.cheer_or_sigh(e));
+            self.point_at_guest(&events);
             self.remember_friends();
         }
         // 大きなできごとは、電源が切れても消えないように、すぐに残す
@@ -187,6 +298,7 @@ impl App {
         }
         self.talk(now);
         self.show_card(now);
+        self.listen(&events, now);
         if now - self.saved >= SAVE {
             self.saved = now;
             self.save();
@@ -204,6 +316,8 @@ impl App {
             (EventKind::Fished(_), Some(catch)) => {
                 catch.lines(who)[(self.now * 10.) as usize % 2].into()
             }
+            (EventKind::Caught(Some(bug)), _) => bug.line(who),
+            (EventKind::Caught(None), _) => Bug::lost(who).into(),
             (EventKind::Harvested(crop), _) => crop.line(who),
             // 4 匹が一度に話さないように、近くの 1 匹だけ
             (EventKind::Built(work), _)
@@ -214,6 +328,26 @@ impl App {
             _ => return,
         };
         self.world.say(who, line);
+    }
+
+    /// お客さんに気づいた中の 1 匹が、声を上げる。
+    fn point_at_guest(&mut self, events: &[Event]) {
+        let able: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e.kind {
+                EventKind::Saw(visit) => Some((e.who, visit)),
+                _ => None,
+            })
+            .filter(|(who, _)| {
+                let v = self.world.get(*who);
+                v.bubble.is_none() && v.thinking == 0.
+            })
+            .collect();
+        let turn = (self.now * 10.) as usize;
+        if !able.is_empty() {
+            let (who, visit) = able[turn % able.len()];
+            self.world.say(who, visit.lines(who)[turn / 4 % 2].into());
+        }
     }
 
     /// できあがったことを、だれかがもう言っているか。
@@ -373,6 +507,7 @@ impl Screen for App {
     fn input(&mut self, input: Input) -> bool {
         match input {
             Input::Click(x, y) => self.click(x, y),
+            Input::Key(key) if key == "m" => self.mute(),
             Input::Key(key) => return key != "escape",
             Input::Move(..) => {}
         }
@@ -405,7 +540,6 @@ impl Screen for App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::villager::Catch;
     use crate::{
         villager::Place,
         world::{Event, EventKind},
@@ -446,6 +580,90 @@ mod tests {
         assert!(a.scene.card.is_some());
         a.tick(34., at(12.));
         assert!(a.scene.card.is_none());
+    }
+
+    #[test]
+    fn the_corner_button_mutes_and_is_remembered() {
+        let dir = std::env::temp_dir().join(format!("hakoniwa-mute-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let start = || {
+            let options = Options {
+                hour: Some(12.),
+                data: Some(dir.clone()),
+                sound: Some("none".into()),
+                ..Options::default()
+            };
+            App::new(options, at(12.))
+        };
+        let mut a = start();
+        assert_eq!(a.scene.muted, Some(false));
+        let r = scene::SOUND;
+        a.click(r.x + r.w / 2., r.y + r.h / 2.);
+        a.tick(0.1, at(12.));
+        assert_eq!((a.scene.muted, a.mood().muted), (Some(true), true));
+        assert!(a.scene.card.is_none());
+        assert_eq!(start().scene.muted, Some(true));
+        a.input(Input::Key("m".into()));
+        a.tick(0.2, at(12.));
+        assert_eq!(start().scene.muted, Some(false));
+        std::fs::remove_dir_all(&dir).unwrap();
+        // 音のない版には、ボタンもない
+        assert_eq!(app(12.).scene.muted, None);
+    }
+
+    #[test]
+    fn what_happens_is_heard_once() {
+        let mut a = app(12.);
+        a.tick(0., at(12.));
+        a.world.say(Who::Nami, "いい天気です。".into());
+        a.tick(0.1, at(12.));
+        assert_eq!(a.cues, [Cue::Talk(Who::Nami)]);
+        a.tick(0.2, at(12.));
+        assert_eq!(a.cues, []);
+        let mut heard = std::collections::HashSet::new();
+        for i in 3..(20 * 36_000) {
+            let seconds = f64::from(i) * 0.1;
+            a.tick(seconds, at(6. + (seconds / 3600.) as f32 % 15.));
+            for cue in &a.cues {
+                heard.insert(match cue {
+                    Cue::Talk(_) => Cue::Talk(Who::Mochi),
+                    Cue::Visit(_) => Cue::Visit(Visit::Whale),
+                    cue => *cue,
+                });
+            }
+        }
+        for cue in [
+            Cue::Found,
+            Cue::Caught,
+            Cue::Lost,
+            Cue::Hammer,
+            Cue::Talk(Who::Mochi),
+            Cue::Visit(Visit::Whale),
+        ] {
+            assert!(heard.contains(&cue), "{cue:?} {heard:?}");
+        }
+    }
+
+    #[test]
+    fn one_of_them_points_at_the_guest() {
+        for visit in Visit::ALL {
+            let mut a = app(12.);
+            a.world.invited = Some(visit);
+            let mut said = 0;
+            let mut before = vec![None; 4];
+            for i in 0..100 {
+                a.tick(f64::from(i) * 0.1, at(12.));
+                for (v, old) in a.world.villagers.iter().zip(&mut before) {
+                    let text = v.bubble.as_ref().map(|b| b.text.clone());
+                    let new = text != *old && text.is_some();
+                    let about = visit.lines(v.who).map(|l| Some(l.to_string()));
+                    said += usize::from(new && about.contains(&text));
+                    *old = text;
+                }
+            }
+            assert_eq!(said, 1, "{visit:?}");
+            assert!(a.world.villagers.iter().any(|v| v.cheer > 0.));
+        }
     }
 
     #[test]
@@ -655,10 +873,12 @@ mod tests {
                     && quiet[i]
                 {
                     let text = v.bubble.as_ref().map(|b| b.text.as_str());
-                    assert!(
-                        text.is_some_and(|t| catch.lines(v.who).contains(&t)),
-                        "{text:?}"
-                    );
+                    let right = text.is_some_and(|t| match v.bug {
+                        Some(_) if catch == Catch::Escaped => t == Bug::lost(v.who),
+                        Some(bug) => t == bug.line(v.who),
+                        None => catch.lines(v.who).contains(&t),
+                    });
+                    assert!(right, "{text:?}");
                     told += 1;
                 }
             }

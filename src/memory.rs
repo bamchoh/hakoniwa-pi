@@ -43,6 +43,9 @@ pub struct Memory {
     /// 島の育ち具合。前の版のファイルにはない。
     #[serde(default)]
     pub island: Option<Island>,
+    /// 音を消しているか。
+    #[serde(default)]
+    pub muted: bool,
 }
 
 impl Default for Memory {
@@ -55,6 +58,7 @@ impl Default for Memory {
             lives: Default::default(),
             bonds: [[bond; 4]; 4],
             island: None,
+            muted: false,
         }
     }
 }
@@ -111,6 +115,8 @@ impl Memory {
 
     /// 後から始まった `newer` のできごとと日記を足す。
     pub fn absorb(&mut self, newer: &Memory) {
+        // 後から見つかった記憶で、急に鳴り出さないように
+        self.muted |= newer.muted;
         self.island = match (self.island.take(), newer.island.clone()) {
             (Some(old), Some(new)) => Some(old.or_better(new)),
             (old, new) => old.or(new),

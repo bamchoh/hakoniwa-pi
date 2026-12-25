@@ -1,9 +1,10 @@
-//! hakoniwa [--time 14.5] [--date 2026-12-25] [--weather sunny|cloudy|rain|snow] [--seed N] [--data DIR] [--llm DIR] [--claude KEYFILE] [--place FILE] [--snapshot FILE]
+//! hakoniwa [--time 14.5] [--date 2026-12-25] [--weather sunny|cloudy|rain|snow] [--seed N] [--data DIR] [--llm DIR] [--claude KEYFILE] [--place FILE] [--sound DEVICE|auto|none] [--visit birds|whale|dolphins] [--snapshot FILE]
 use std::path::PathBuf;
 
 use hakoniwa::{
     app::{App, Options},
     shell,
+    visit::Visit,
     world::Weather,
 };
 
@@ -35,6 +36,15 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<(Options, Option<Path
             "--llm" => options.llm = Some(value.into()),
             "--claude" => options.claude = Some(value.into()),
             "--place" => options.place = Some(value.into()),
+            "--sound" => options.sound = Some(value),
+            "--visit" => {
+                options.visit = Some(match value.as_str() {
+                    "birds" => Visit::Birds,
+                    "whale" => Visit::Whale,
+                    "dolphins" => Visit::Dolphins,
+                    _ => return Err(bad()),
+                });
+            }
             "--snapshot" => snapshot = Some(value.into()),
             _ => return Err(format!("unknown option: {name}")),
         }
@@ -83,6 +93,7 @@ mod tests {
             "--time NaN",
             "--date 2026-13-01",
             "--weather hail",
+            "--visit ufo",
             "--seed",
             "--color 1",
         ] {

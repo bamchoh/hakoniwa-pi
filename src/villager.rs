@@ -2,6 +2,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    bug::Bug,
     island::{Crop, Work},
     play::Play,
 };
@@ -36,6 +37,8 @@ pub enum Place {
     Tree,
     Swing,
     Sandbox,
+    /// 虫のいる草むら。
+    Meadow,
     /// みんなで作る物の前。
     Site(Work),
 }
@@ -151,6 +154,8 @@ pub struct Villager {
     pub cheer: f32,
     /// 釣りの山場にいるとき。
     pub catch: Option<Catch>,
+    /// 見つけた虫。
+    pub bug: Option<Bug>,
     /// 畑で収穫している畝と野菜。
     pub harvest: Option<(usize, Crop)>,
     pub facing_left: bool,

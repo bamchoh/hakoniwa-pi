@@ -1,5 +1,6 @@
 //! 小さな島で動物たちがのんびり暮らす、眺めるアプリの部品。
 pub mod app;
+pub mod bug;
 pub mod card;
 pub mod chara;
 pub mod claude;
@@ -18,8 +19,12 @@ pub mod scene;
 pub mod season;
 pub mod shell;
 pub mod sky;
+pub mod sound;
+pub mod speaker;
 pub mod talk;
+pub mod tunes;
 pub mod villager;
+pub mod visit;
 pub mod voice;
 pub mod world;
 
