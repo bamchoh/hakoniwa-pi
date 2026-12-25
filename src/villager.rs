@@ -1,7 +1,10 @@
 //! 住人の名前、性格、今の様子。
 use serde::{Deserialize, Serialize};
 
-use crate::play::Play;
+use crate::{
+    island::{Crop, Work},
+    play::Play,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Who {
@@ -33,6 +36,8 @@ pub enum Place {
     Tree,
     Swing,
     Sandbox,
+    /// みんなで作る物の前。
+    Site(Work),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -47,6 +52,7 @@ pub enum Action {
     Sunbathe,
     Chat(Who),
     Play(Play),
+    Build,
 }
 
 /// 釣りの山場。
@@ -145,6 +151,8 @@ pub struct Villager {
     pub cheer: f32,
     /// 釣りの山場にいるとき。
     pub catch: Option<Catch>,
+    /// 畑で収穫している畝と野菜。
+    pub harvest: Option<(usize, Crop)>,
     pub facing_left: bool,
     /// 今いる、または向かっている場所。
     pub place: Place,
@@ -161,7 +169,7 @@ impl Villager {
     pub fn gear(&self, wet: bool) -> Gear {
         match self.action {
             _ if !wet || self.indoors() => Gear::None,
-            Action::Fish | Action::Farm | Action::Play(_) => Gear::Raincoat,
+            Action::Fish | Action::Farm | Action::Play(_) | Action::Build => Gear::Raincoat,
             _ => Gear::Umbrella,
         }
     }
@@ -193,7 +201,12 @@ mod tests {
             assert_eq!(v.gear(true), Gear::Umbrella, "{action:?}");
             assert_eq!(v.gear(false), Gear::None);
         }
-        for action in [Action::Fish, Action::Farm, Action::Play(Play::Puddle)] {
+        for action in [
+            Action::Fish,
+            Action::Farm,
+            Action::Build,
+            Action::Play(Play::Puddle),
+        ] {
             v.action = action;
             assert_eq!(v.gear(true), Gear::Raincoat, "{action:?}");
             assert_eq!(v.gear(false), Gear::None);

@@ -3,6 +3,7 @@ use raden::Rgba32;
 
 use crate::{
     chara::{Light, ellipse, lit},
+    island::Crop,
     paint::{Painter, Rect, color, mix, rect},
     season::{Festival, Season, festival, season},
     world::World,
@@ -15,6 +16,10 @@ pub struct Look {
     pub festival: Option<Festival>,
     /// 積もった雪。0〜3。
     pub snow: u8,
+    /// 畑の畝ごとの、野菜と育ち具合。
+    pub field: [(Crop, u8); 3],
+    /// みんなで作る物の進み具合。
+    pub works: [u8; 5],
 }
 
 impl Look {
@@ -23,6 +28,8 @@ impl Look {
             season: season(world.clock.day),
             festival: festival(world.clock.day),
             snow: (world.snow * 3.).ceil() as u8,
+            field: world.island.field(world.clock.time()),
+            works: world.island.progress(),
         }
     }
 

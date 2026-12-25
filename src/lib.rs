@@ -8,6 +8,8 @@ pub mod damage;
 pub mod decor;
 pub mod face;
 pub mod fps;
+pub mod garden;
+pub mod island;
 pub mod llm;
 pub mod memory;
 pub mod paint;

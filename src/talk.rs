@@ -1,5 +1,6 @@
 //! 言語モデルへの頼み方、返事の検査、用意した文、話す間合い。
 use crate::{
+    island::Work,
     memory::Memory,
     season::{festival, season},
     villager::{Action, Gear, Place, Who},
@@ -141,25 +142,37 @@ fn time_word(hour: f32) -> &'static str {
     }
 }
 
-/// 今の場面を短く言う。
-fn scene(who: Who, world: &World) -> String {
-    let v = world.get(who);
-    let doing = match (v.action, v.place) {
+/// していることか、いる場所。
+fn plainly(who: Who, action: Action, place: Place) -> &'static str {
+    match (action, place) {
         (Action::Nap, _) => "うとうとしている",
         (Action::Fish, _) => "池で釣りをしている",
-        (Action::Farm, _) => "畑で野菜を育てている",
+        (Action::Farm, _) | (_, Place::Field) => "畑のそばにいる",
         (Action::Eat, Place::Home(_)) => "家でごはんを食べている",
         (Action::Eat, _) => "広場でおやつを食べている",
         (Action::Sunbathe, _) => "日なたぼっこをしている",
         (Action::Walk, _) => "島を散歩している",
         (Action::Play(play), _) => play.doing(who),
-        (_, Place::Field) => "畑のそばにいる",
         (_, Place::Pond) => "池のそばにいる",
         (_, Place::Tree) => "大きな木の下にいる",
         (_, Place::Home(_)) => "家の前にいる",
-        (_, Place::Plaza) => "広場にいる",
+        (_, Place::Plaza | Place::Site(_)) => "広場にいる",
         (_, Place::Swing) => "ブランコのそばにいる",
         (_, Place::Sandbox) => "砂場のそばにいる",
+    }
+}
+
+/// 今の場面を短く言う。
+fn scene(who: Who, world: &World) -> String {
+    let v = world.get(who);
+    let doing = match (v.action, v.place) {
+        (Action::Farm, _) => match v.harvest {
+            Some((_, crop)) => format!("畑で{}をとっている", crop.name()),
+            None => "畑で野菜を育てている".into(),
+        },
+        (Action::Build, Place::Site(work)) => format!("{}を作っている", work.name()),
+        (Action::Idle, Place::Site(work)) => format!("{}のそばにいる", work.name()),
+        _ => plainly(who, v.action, v.place).into(),
     };
     let sky = match world.weather {
         Weather::Sunny => "晴れた",
@@ -235,6 +248,24 @@ fn story(who: Who, kind: EventKind) -> (String, String, Vec<&'static str>) {
             let (fact, plain, words) = play.story();
             (fact.into(), plain, words)
         }
+        EventKind::Harvested(crop) => {
+            let name = crop.name();
+            let plain = format!("畑で{name}がたくさんとれた");
+            let fact = format!("畑で{name}をしゅうかくした。");
+            return (fact, ending(who, &plain), vec![name, "畑", "とれ"]);
+        }
+        EventKind::Helped(work) => {
+            let name = work.name();
+            let plain = format!("{name}を作るのを手伝った");
+            let fact = format!("みんなで{name}を作っている。その手伝いをした。");
+            return (fact, ending(who, &plain), vec![name, "作", "手伝"]);
+        }
+        EventKind::Built(work) => {
+            let name = work.name();
+            let plain = format!("みんなで作った{name}が完成した");
+            let fact = format!("みんなで作っていた{name}が完成した。");
+            return (fact, ending(who, &plain), vec![name, "完成", "作"]);
+        }
         EventKind::RainStarted => ("雨が降った。".into(), "とちゅうで雨が降ってきた", &["雨"]),
         EventKind::SnowStarted => ("雪が降った。".into(), "とちゅうで雪が降ってきた", &["雪"]),
         EventKind::Walked => (
@@ -269,10 +300,10 @@ fn ending(who: Who, plain: &str) -> String {
 fn highlights<'a>(events: &[&'a Event]) -> Vec<&'a Event> {
     let rank = |kind: EventKind| match kind {
         EventKind::Fished(true) => 0,
-        EventKind::Enjoyed(_) => 0,
+        EventKind::Enjoyed(_) | EventKind::Built(_) | EventKind::Harvested(_) => 0,
         EventKind::Chatted(_) => 1,
         EventKind::Overslept => 2,
-        EventKind::Played(_) => 2,
+        EventKind::Played(_) | EventKind::Helped(_) => 2,
         EventKind::Fished(false) | EventKind::Farmed => 3,
         EventKind::RainStarted | EventKind::SnowStarted => 4,
         EventKind::Napped | EventKind::Sunbathed => 5,
@@ -455,6 +486,9 @@ pub fn fallback(topic: &Topic, world: &World, memory: &Memory, seed: u64) -> Str
     }
     if let (Topic::Mutter(_), Action::Play(play)) = (topic, world.get(who).action) {
         return play.lines(who)[(rng.next() * 2.) as usize].into();
+    }
+    if let (Topic::Mutter(_), Action::Build) = (topic, world.get(who).action) {
+        return Work::lines(who)[(rng.next() * 3.) as usize % 3].into();
     }
     let mut pick = |list: &[&str]| list[(rng.next() * list.len() as f32) as usize].to_string();
     match topic {
@@ -764,9 +798,12 @@ impl Director {
 mod tests {
     use super::*;
     use crate::world::Clock;
-    use crate::{play::Play, season::Festival, villager::Catch};
+    use crate::{island::Crop, play::Play, season::Festival, villager::Catch};
 
-    const KINDS: [EventKind; 17] = [
+    const KINDS: [EventKind; 20] = [
+        EventKind::Harvested(Crop::Corn),
+        EventKind::Helped(Work::Bench),
+        EventKind::Built(Work::Lanterns),
         EventKind::Played(Play::Swing),
         EventKind::Played(Play::Puddle),
         EventKind::Enjoyed(Festival::Christmas),
@@ -908,6 +945,7 @@ mod tests {
                         Action::Nap,
                         Action::Fish,
                         Action::Farm,
+                        Action::Build,
                         Action::Eat,
                         Action::Sunbathe,
                     ] {
@@ -967,6 +1005,37 @@ mod tests {
                 assert_eq!(page, Some(raw), "{f:?} {who:?}");
             }
         }
+    }
+
+    #[test]
+    fn island_lines_and_stories_always_pass_accept() {
+        for who in Who::ALL {
+            let mut lines: Vec<String> = Crop::ALL.iter().map(|c| c.line(who)).collect();
+            lines.extend(Work::ALL.iter().map(|w| w.line(who)));
+            for line in lines {
+                let said = accept(&Topic::Mutter(who), &line, &[]);
+                assert_eq!(said, Some(line), "{who:?}");
+            }
+            let kinds = Crop::ALL.map(EventKind::Harvested).into_iter();
+            let kinds = kinds.chain(Work::ALL.map(EventKind::Helped));
+            for kind in kinds.chain(Work::ALL.map(EventKind::Built)) {
+                let told = event(who, kind);
+                let raw = format!("{}{}", story(who, kind).1, story(who, EventKind::Ate).1);
+                let page = accept(&Topic::Diary(who, 7), &raw, &[&told]);
+                assert_eq!(page, Some(raw), "{kind:?} {who:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_scene_tells_what_is_made_and_picked() {
+        let mut w = world(12.);
+        let v = &mut w.villagers[0];
+        (v.action, v.place) = (Action::Build, Place::Site(Work::Pier));
+        assert!(scene(Who::Mochi, &w).contains("さんばしを作っている"));
+        let v = &mut w.villagers[0];
+        (v.action, v.harvest) = (Action::Farm, Some((1, Crop::Pumpkin)));
+        assert!(scene(Who::Mochi, &w).contains("畑でかぼちゃをとっている"));
     }
 
     #[test]

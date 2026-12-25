@@ -1,8 +1,9 @@
 //! 島の進行。描画も言語モデルも知らない。
 use serde::{Deserialize, Serialize};
 
+use crate::island::{Crop, Island, Work};
 use crate::play::Play;
-use crate::season::{Festival, festival};
+use crate::season::{Festival, festival, season};
 use crate::villager::{Action, Bubble, Catch, Needs, Place, Villager, Who};
 
 /// 歩く速さ (画素/秒)。
@@ -17,6 +18,13 @@ pub struct Clock {
     /// 通算の日。
     pub day: i32,
     pub hour: f32,
+}
+
+impl Clock {
+    /// 通算の日。小数で時刻まで表す。
+    pub fn time(self) -> f64 {
+        f64::from(self.day) + f64::from(self.hour) / 24.
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -49,6 +57,12 @@ pub enum EventKind {
     SnowStarted,
     Walked,
     Played(Play),
+    /// 野菜をとった。
+    Harvested(Crop),
+    /// みんなで作る物を手伝った。
+    Helped(Work),
+    /// みんなで作った物ができあがった。
+    Built(Work),
     /// 行事を楽しんだ。
     Enjoyed(Festival),
 }
@@ -71,6 +85,8 @@ pub struct World {
     pub real: Option<Weather>,
     /// 積もった雪。0〜1。
     pub snow: f32,
+    /// 日をまたいで育つもの。
+    pub island: Island,
     /// 行事を最後に楽しんだ日。
     enjoyed: [i32; 4],
     /// 相手の選びやすさ。0〜100。
@@ -101,7 +117,7 @@ impl Rng {
 }
 
 /// 道の交わる所と、場所の前。
-const NODES: [(f32, f32); 13] = [
+const NODES: [(f32, f32); 17] = [
     (400., 480.),
     (760., 410.),
     (1160., 410.),
@@ -115,6 +131,10 @@ const NODES: [(f32, f32); 13] = [
     (760., 900.),
     (1318., 645.),
     (520., 850.),
+    (960., 512.),
+    (650., 520.),
+    (1395., 533.),
+    (735., 950.),
 ];
 const ROADS: [(usize, usize); 17] = [
     (0, 4),
@@ -136,6 +156,13 @@ const ROADS: [(usize, usize); 17] = [
     (8, 12),
 ];
 
+/// 絵には描かない、草の上の近道。
+const TRAILS: [(usize, usize); 5] = [(5, 13), (4, 14), (3, 15), (6, 15), (10, 16)];
+
+fn links() -> impl Iterator<Item = &'static (usize, usize)> {
+    ROADS.iter().chain(&TRAILS)
+}
+
 /// 絵を描くために、道の線を返す。
 pub fn roads() -> impl Iterator<Item = [(f32, f32); 2]> {
     ROADS.iter().map(|(a, b)| [NODES[*a], NODES[*b]])
@@ -150,6 +177,12 @@ fn node(place: Place) -> usize {
         Place::Tree => 10,
         Place::Swing => 11,
         Place::Sandbox => 12,
+        Place::Site(Work::FlowerBed) => 13,
+        Place::Site(Work::Bench) => 14,
+        Place::Site(Work::Birdhouse) => 15,
+        Place::Site(Work::Pier) => 16,
+        // あかりは広場から立てていく
+        Place::Site(Work::Lanterns) => 5,
     }
 }
 
@@ -164,6 +197,10 @@ pub fn spot(place: Place, who: Who) -> (f32, f32) {
         // 乗る子が真ん中。順番にしか来ない
         Place::Swing => (0., 24.),
         Place::Sandbox => [(-84., 0.), (-32., 36.), (34., 36.), (86., 2.)][who as usize],
+        Place::Site(Work::Lanterns) => {
+            [(-125., 14.), (-50., 38.), (52., 30.), (125., 2.)][who as usize]
+        }
+        Place::Site(_) => [(-92., 2.), (-34., 18.), (32., 20.), (90., 0.)][who as usize],
         _ => [(-105., -8.), (-35., 24.), (35., -14.), (105., 18.)][who as usize],
     };
     (x + dx, y + dy)
@@ -181,7 +218,7 @@ fn route(from: (f32, f32), to: Place, who: Who) -> Vec<(f32, f32)> {
     let mut cost = [f32::MAX; NODES.len()];
     cost[goal] = 0.;
     for _ in 0..NODES.len() {
-        for &(a, b) in &ROADS {
+        for &(a, b) in links() {
             let d = far(NODES[a], NODES[b]);
             cost[a] = cost[a].min(cost[b] + d);
             cost[b] = cost[b].min(cost[a] + d);
@@ -203,7 +240,7 @@ fn route(from: (f32, f32), to: Place, who: Who) -> Vec<(f32, f32)> {
     let mut path = vec![];
     while at != goal {
         path.push((NODES[at].0 + dx, NODES[at].1 + dy));
-        let mut next = ROADS.iter().filter_map(|&(a, b)| match at {
+        let mut next = links().filter_map(|&(a, b)| match at {
             _ if a == at => Some(b),
             _ if b == at => Some(a),
             _ => None,
@@ -231,6 +268,7 @@ fn taste(who: Who, action: Action) -> f32 {
         Action::Chat(_) => 5,
         Action::Walk => 6,
         Action::Play(play) => return play.taste(who),
+        Action::Build => return [0.05, 0.2, -0.05, 0.25][who as usize],
         Action::Idle | Action::Sleep => return 0.,
     };
     list[i]
@@ -260,6 +298,7 @@ impl World {
                 thinking: 0.,
                 cheer: 0.,
                 catch: None,
+                harvest: None,
                 facing_left: false,
                 place,
                 route: vec![],
@@ -276,6 +315,7 @@ impl World {
             fixed: None,
             real: None,
             snow: 0.,
+            island: Island::new(clock.time(), season(clock.day)),
             enjoyed: [i32::MIN; 4],
             friendship: [[30; 4]; 4],
             seed,
@@ -335,6 +375,7 @@ impl World {
     pub fn step(&mut self, dt: f32, clock: Clock) -> Vec<Event> {
         let dt = dt.clamp(0., STEP);
         self.clock = clock;
+        self.island.settle(clock.time());
         let mut kinds = vec![];
         let weather = self.forecast(clock);
         if weather != self.weather {
@@ -354,6 +395,9 @@ impl World {
                     }
                 }
             }
+        }
+        if weather == Weather::Rain {
+            self.island.tend(clock.day);
         }
         // 1 時間で積もり、3 時間でとける
         let change = if weather == Weather::Snow {
@@ -382,7 +426,14 @@ impl World {
             }
         }
         for (who, kind) in &kinds {
-            if matches!(kind, EventKind::Fished(true) | EventKind::Enjoyed(_)) {
+            let joy = matches!(
+                kind,
+                EventKind::Fished(true)
+                    | EventKind::Enjoyed(_)
+                    | EventKind::Built(_)
+                    | EventKind::Harvested(_)
+            );
+            if joy {
                 self.edit(*who).cheer = 6.;
             }
         }
@@ -423,7 +474,7 @@ impl World {
         change(&mut n.lonely, 0.4, if chatting { -1. } else { 0. }, 0.5);
         let fun = matches!(
             v.action,
-            Action::Fish | Action::Farm | Action::Walk | Action::Play(_)
+            Action::Fish | Action::Farm | Action::Walk | Action::Play(_) | Action::Build
         );
         change(&mut n.bored, 0.3, if fun || resting { -1. } else { 0. }, 4.);
 
@@ -477,6 +528,23 @@ impl World {
             return;
         }
         v.left -= dt;
+        if v.action == Action::Build
+            && let Some(work) = self.island.build(dt)
+        {
+            // できあがった。みんなで喜ぶ
+            for who in Who::ALL {
+                let plan = self.get(who).plan;
+                if plan == Action::Build {
+                    self.edit(who).last = plan;
+                    self.begin(who, Action::Idle);
+                }
+                if plan != Action::Sleep {
+                    kinds.push((who, EventKind::Built(work)));
+                }
+            }
+            return;
+        }
+        let v = self.get(who);
         if v.left <= 0. && !self.fishing(who, kinds) {
             self.finish(who, kinds);
         }
@@ -512,6 +580,20 @@ impl World {
         again
     }
 
+    /// 食べごろで、まだだれもとっていない畝。
+    fn ripe(&self) -> Option<(usize, Crop)> {
+        let field = self.island.field(self.clock.time()).into_iter().enumerate();
+        let taken = |row| {
+            self.villagers
+                .iter()
+                .any(|v| v.harvest.is_some_and(|h| h.0 == row))
+        };
+        field
+            .filter(|(row, (_, stage))| *stage == 4 && !taken(*row))
+            .map(|(row, (crop, _))| (row, crop))
+            .next()
+    }
+
     /// 目的の場所に着いた。
     fn arrive(&mut self, who: Who) {
         let plan = self.get(who).plan;
@@ -530,11 +612,14 @@ impl World {
                 let facing_left = self.get(b).pos.0 < self.get(a).pos.0;
                 let v = self.edit(a);
                 (v.plan, v.action, v.left) = (Action::Chat(b), Action::Chat(b), left);
+                v.harvest = None;
                 v.facing_left = facing_left;
             }
             return;
         }
+        let harvest = self.ripe().filter(|_| plan == Action::Farm);
         let v = self.edit(who);
+        v.harvest = harvest;
         v.action = if plan == Action::Walk {
             Action::Idle
         } else {
@@ -549,7 +634,20 @@ impl World {
         let plan = self.get(who).plan;
         let kind = match plan {
             Action::Nap => Some(EventKind::Napped),
-            Action::Farm => Some(EventKind::Farmed),
+            Action::Farm => {
+                let (now, day) = (self.clock.time(), self.clock.day);
+                Some(match self.get(who).harvest {
+                    Some((row, crop)) => {
+                        self.island.pick(row, now, season(day));
+                        EventKind::Harvested(crop)
+                    }
+                    None => {
+                        self.island.tend(day);
+                        EventKind::Farmed
+                    }
+                })
+            }
+            Action::Build => self.island.making().map(EventKind::Helped),
             Action::Eat => Some(EventKind::Ate),
             Action::Sunbathe => Some(EventKind::Sunbathed),
             Action::Chat(other) => Some(EventKind::Chatted(other)),
@@ -583,6 +681,12 @@ impl World {
             (Action::Fish, n.bored * 0.6),
             (Action::Farm, n.bored * 0.6 + 0.05),
         ];
+        if self.island.making().is_some() {
+            list.push((Action::Build, n.bored * 0.6));
+        }
+        if self.ripe().is_some() {
+            list.push((Action::Farm, n.bored * 0.6 + 0.25));
+        }
         for play in Play::ALL {
             let others = self.villagers.iter().filter(|o| o.who != who);
             let taken = others
@@ -643,13 +747,17 @@ impl World {
             Action::Eat => Place::Plaza,
             Action::Fish => Place::Pond,
             Action::Farm => Place::Field,
+            Action::Build => self.island.making().map_or(here, Place::Site),
             Action::Sunbathe if roll < 0.7 => Place::Plaza,
             Action::Sunbathe => Place::Tree,
             Action::Chat(other) => self.get(other).place,
             Action::Walk => {
-                let list = [Place::Field, Place::Pond, Place::Plaza, Place::Tree, home];
-                let i = list.iter().position(|p| *p == here).unwrap_or(0);
-                list[(i + 1 + (roll * 4.) as usize) % 5]
+                let mut list = vec![Place::Field, Place::Pond, Place::Plaza, Place::Tree, home];
+                // できあがった物も見に行く
+                let sights = Work::ALL.into_iter().filter(|w| *w != Work::Lanterns);
+                list.extend(sights.filter(|w| self.island.done(*w)).map(Place::Site));
+                let (i, n) = (list.iter().position(|p| *p == here), list.len());
+                list[(i.unwrap_or(0) + 1 + (roll * (n - 1) as f32) as usize) % n]
             }
             Action::Play(play) => play.place(),
             // ブランコは、次の子のために空ける
@@ -664,12 +772,13 @@ impl World {
             Action::Sunbathe => (120., 280.),
             Action::Walk => (5., 15.),
             Action::Play(_) => (60., 150.),
+            Action::Build => (120., 240.),
             _ => (10., 28.),
         };
         let left = self.rng.between(low, high);
         let v = self.edit(who);
         (v.plan, v.left, v.place) = (action, left, place);
-        v.catch = None;
+        (v.catch, v.harvest) = (None, None);
         if action == Action::Idle && place == here && v.route.is_empty() {
             v.action = Action::Idle;
             return;
@@ -829,6 +938,96 @@ mod tests {
             w.step(0.1, at(15.));
         }
         assert!(w.villagers.iter().all(|v| v.cheer == 0.));
+    }
+
+    /// 起きてから寝るまでを `days` 日くり返し、できごとを集める。
+    fn days(w: &mut World, days: i32) -> Vec<Event> {
+        let mut all = vec![];
+        for day in 110..110 + days {
+            for i in 0..16 * 36_000 {
+                let hour = 5.5 + i as f32 / 36_000.;
+                all.extend(w.step(0.1, Clock { day, hour }));
+                for v in &w.villagers {
+                    if v.action == Action::Build {
+                        let work = w.island.making().unwrap();
+                        assert_eq!(v.place, Place::Site(work));
+                    }
+                    assert!(v.harvest.is_none() || v.action == Action::Farm);
+                }
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn villagers_build_and_harvest_together() {
+        let mut w = World::new(
+            Clock {
+                day: 110,
+                hour: 5.5,
+            },
+            5,
+        );
+        // もうすぐできあがる花だん
+        while w.island.progress()[0] < 3 {
+            w.island.build(10.);
+        }
+        let events = days(&mut w, 2);
+        let built: Vec<_> = events
+            .iter()
+            .filter(|e| e.kind == EventKind::Built(Work::FlowerBed))
+            .collect();
+        assert!(!built.is_empty());
+        assert!(w.island.done(Work::FlowerBed));
+        assert!(w.island.making() == Some(Work::Bench));
+        let of = |f: &dyn Fn(EventKind) -> bool| events.iter().filter(|e| f(e.kind)).count();
+        assert!(of(&|k| matches!(k, EventKind::Helped(_))) >= 3);
+        let picked = of(&|k| matches!(k, EventKind::Harvested(_)));
+        assert!((1..=3).contains(&picked), "{picked}");
+    }
+
+    #[test]
+    fn two_weeks_of_growth_is_neither_fast_nor_slow() {
+        for seed in [5, 6] {
+            let mut w = World::new(
+                Clock {
+                    day: 110,
+                    hour: 5.5,
+                },
+                seed,
+            );
+            let events = days(&mut w, 20);
+            let (mut built, mut picked) = (vec![], vec![]);
+            let mut helped = HashSet::new();
+            for e in &events {
+                match e.kind {
+                    EventKind::Built(work) if built.iter().all(|(_, b)| *b != work) => {
+                        built.push((e.day - 110, work));
+                    }
+                    EventKind::Harvested(crop) => picked.push((e.day - 110, crop)),
+                    EventKind::Helped(_) => drop(helped.insert(e.who)),
+                    _ => {}
+                }
+            }
+            println!("{built:?}\n{} {picked:?}", picked.len());
+            assert_eq!(built.len(), 5, "{built:?}");
+            assert!((0..=3).contains(&built[0].0), "{built:?}");
+            let gaps: Vec<_> = built.windows(2).map(|w| w[1].0 - w[0].0).collect();
+            assert!(gaps.iter().all(|g| (1..=6).contains(g)), "{built:?}");
+            assert_eq!(helped.len(), 4, "{helped:?}");
+            assert!((8..=20).contains(&picked.len()), "{picked:?}");
+        }
+    }
+
+    #[test]
+    fn rain_waters_the_field() {
+        let mut w = World::new(at(9.), 4);
+        w.fixed = Some(Weather::Sunny);
+        w.step(0.1, at(9.));
+        let dry = w.island.clone();
+        w.fixed = Some(Weather::Rain);
+        w.step(0.1, at(9.));
+        assert_ne!(w.island, dry);
     }
 
     #[test]

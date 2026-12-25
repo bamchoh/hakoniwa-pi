@@ -46,6 +46,7 @@ impl Card {
             Action::Sleep => "ぐっすり",
             Action::Fish => "つり",
             Action::Farm => "はたけしごと",
+            Action::Build => "ものづくり",
             Action::Eat => "もぐもぐ",
             Action::Sunbathe => "日なたぼっこ",
             Action::Chat(_) => "おしゃべり",

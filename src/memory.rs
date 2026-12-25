@@ -8,6 +8,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    island::Island,
     villager::Who,
     world::{Event, EventKind},
 };
@@ -39,6 +40,9 @@ struct Bond {
 pub struct Memory {
     lives: [Life; 4],
     bonds: [[Bond; 4]; 4],
+    /// 島の育ち具合。前の版のファイルにはない。
+    #[serde(default)]
+    pub island: Option<Island>,
 }
 
 impl Default for Memory {
@@ -50,6 +54,7 @@ impl Default for Memory {
         Self {
             lives: Default::default(),
             bonds: [[bond; 4]; 4],
+            island: None,
         }
     }
 }
@@ -106,6 +111,10 @@ impl Memory {
 
     /// 後から始まった `newer` のできごとと日記を足す。
     pub fn absorb(&mut self, newer: &Memory) {
+        self.island = match (self.island.take(), newer.island.clone()) {
+            (Some(old), Some(new)) => Some(old.or_better(new)),
+            (old, new) => old.or(new),
+        };
         for (who, life) in Who::ALL.into_iter().zip(&newer.lives) {
             life.events.iter().for_each(|e| self.record(e));
             for page in &life.diary {

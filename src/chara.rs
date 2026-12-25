@@ -2,6 +2,8 @@
 use crate::{
     costume,
     face::{self, Face},
+    garden,
+    island::Crop,
     paint::{self, Align, Painter, Rect, color, mix, rect},
     play::Play,
     season::Festival,
@@ -26,6 +28,8 @@ pub struct Pose {
     talk: bool,
     /// 畑ですること。0 水やり、1 くわ、2 収穫。
     chore: u8,
+    /// 収穫している野菜。
+    crop: Crop,
     /// 釣りの山場と、始まってからのコマ数。
     catch: Option<(Catch, u8)>,
 }
@@ -100,10 +104,14 @@ impl Pose {
             face: face::of(v, seconds),
             talk: action == Action::Eat || (v.bubble.is_some() && v.thinking == 0.),
             chore: if action == Action::Farm {
-                ((seconds / 20.) as usize + v.who as usize) as u8 % 3
+                match v.harvest {
+                    Some(_) => 2,
+                    None => ((seconds / 20.) as usize + v.who as usize) as u8 % 2,
+                }
             } else {
                 0
             },
+            crop: v.harvest.map_or(Crop::default(), |h| h.1),
             catch: v.catch.map(|catch| {
                 let t = (catch.seconds() - v.left).max(0.);
                 (catch, (t * CATCH_RATE) as u8)
@@ -132,7 +140,7 @@ impl Pose {
             Action::Fish => rect(x - 64., y - 176., 304., 252.),
             Action::Nap => rect(x - 64., y - 170., 150., 184.),
             Action::Play(Play::Swing) => rect(x - 134., y - 204., 268., 222.),
-            Action::Play(_) | Action::Farm => rect(x - 80., y - 194., 160., 216.),
+            Action::Play(_) | Action::Farm | Action::Build => rect(x - 80., y - 194., 160., 216.),
             _ if self.gear == Gear::Umbrella => rect(x - 78., y - 190., 156., 204.),
             _ => rect(x - 64., y - 170., 134., 184.),
         }
@@ -434,25 +442,14 @@ impl Pose {
                 hand(p, side * 12., -26.);
             }
             Action::Farm => {
-                // とれた にんじんを持ち上げる
+                // とれた野菜を持ち上げる
                 let (cx, cy) = (x + side * 41., y - 40. - (sway + 1.) * 5.);
-                for dx in [-6., 0., 6.] {
-                    p.lines(&[(cx, cy - 10.), (cx + dx, cy - 25.)], 4., c(0x64b054));
-                }
-                p.polygon(
-                    &[(cx - 9., cy - 11.), (cx + 9., cy - 11.), (cx, cy + 16.)],
-                    c(0xf08a3a),
-                );
+                garden::crop(p, light, self.crop, (cx, cy), 1.05);
                 hand(p, side * 33., cy - y + 6.);
                 // かご
                 let bx = x - side * 34.;
-                for dx in [-9., 0., 9.] {
-                    p.circle(
-                        bx + dx,
-                        y - 19.,
-                        6.5,
-                        c(if dx == 0. { 0xf4f4ec } else { 0xe8604e }),
-                    );
+                for dx in [-9., 9., 0.] {
+                    garden::crop(p, light, self.crop, (bx + dx, y - 21.), 0.6);
                 }
                 p.polygon(
                     &[
@@ -464,6 +461,34 @@ impl Pose {
                     c(0xc89a5e),
                 );
                 hand(p, -side * 22., -24.);
+            }
+            Action::Build => {
+                // 金づちで、とんとん
+                let up = (sway * 3. + 1.).clamp(0., 2.) / 2.;
+                let grip = (x + side * 26., y - 32. - up * 10.);
+                let angle = -0.15 + up * 1.35;
+                let (s, k) = angle.sin_cos();
+                let head = (grip.0 + side * k * 26., grip.1 - s * 26.);
+                p.lines(&[grip, head], 4.5, c(0xa87a4c));
+                let ends = [
+                    (head.0 - side * s * 10., head.1 - k * 10.),
+                    (head.0 + side * s * 10., head.1 + k * 10.),
+                ];
+                p.lines(&ends, 10., c(0x8a94a4));
+                p.lines(
+                    &[(x + side * 38., y - 10.), (x + side * 70., y - 10.)],
+                    9.,
+                    c(0xd9ab74),
+                );
+                if up == 0. {
+                    for (dx, dy) in [(-9., -10.), (1., -15.), (11., -10.)] {
+                        let from = (x + side * 56. + dx * 0.6, y - 18. + dy * 0.4);
+                        let to = (x + side * 56. + dx * 1.2, y - 20. + dy);
+                        p.lines(&[from, to], 2.4, c(0xf6d258));
+                    }
+                }
+                hand(p, side * 25., -31. - up * 10.);
+                hand(p, side * 34., -16.);
             }
             Action::Eat => {
                 let up = if self.beat < BEATS / 2 { 8. } else { 0. };
@@ -1131,7 +1156,8 @@ mod tests {
         Face::Asleep,
     ];
     const DAY: Light = [1.; 3];
-    const ACTIONS: [Action; 16] = [
+    const ACTIONS: [Action; 17] = [
+        Action::Build,
         Action::Play(Play::Swing),
         Action::Play(Play::Sand),
         Action::Play(Play::Ball),
@@ -1280,7 +1306,9 @@ mod tests {
     fn field_work_changes_and_nobody_waters_in_the_rain() {
         let mut v = world().get(Who::Nami).clone();
         v.action = Action::Farm;
-        let chores = |gear| -> Vec<u8> {
+        let chores = |gear, harvest| -> Vec<u8> {
+            let mut v = v.clone();
+            v.harvest = harvest;
             let at = |i| {
                 Pose::new(&v, f64::from(i) * 20. + 1.)
                     .dress(gear, None)
@@ -1291,10 +1319,13 @@ mod tests {
             list.dedup();
             list
         };
-        assert_eq!(chores(Gear::None), [0, 1, 2]);
-        assert_eq!(chores(Gear::Raincoat), [1, 2]);
-        for second in [1., 21., 41.] {
-            v.pos = (900., 600.);
+        assert_eq!(chores(Gear::None, None), [0, 1]);
+        assert_eq!(chores(Gear::Raincoat, None), [1]);
+        assert_eq!(chores(Gear::None, Some((0, Crop::Corn))), [2]);
+        v.pos = (900., 600.);
+        for (i, crop) in Crop::ALL.into_iter().enumerate() {
+            v.harvest = (i > 1).then_some((0, crop));
+            let second = i as f64 * 20. + 1.;
             for beat in [0., 0.8, 1.7, 2.4] {
                 let pose = Pose::new(&v, second + beat);
                 assert!(inside(&paint(|p| pose.draw(p, DAY)), pose.bounds()));

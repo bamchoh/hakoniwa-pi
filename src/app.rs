@@ -13,6 +13,7 @@ use jiff::{
 use crate::{
     card::{self, Card},
     chara,
+    island::Work,
     memory::{DiaryPage, Memory},
     paint::{Painter, Rect},
     scene::Scene,
@@ -20,7 +21,7 @@ use crate::{
     shell::{Input, Screen},
     sky::Sky,
     talk::{Director, Topic, accept, fallback, prompt},
-    villager::{Action, Who},
+    villager::{Action, Place, Who},
     voice::Voice,
     world::{Clock, Event, EventKind, Weather, World},
 };
@@ -177,6 +178,13 @@ impl App {
             events.iter().for_each(|e| self.cheer_or_sigh(e));
             self.remember_friends();
         }
+        // 大きなできごとは、電源が切れても消えないように、すぐに残す
+        if events
+            .iter()
+            .any(|e| matches!(e.kind, EventKind::Built(_) | EventKind::Harvested(_)))
+        {
+            self.saved = f64::MIN;
+        }
         self.talk(now);
         self.show_card(now);
         if now - self.saved >= SAVE {
@@ -185,17 +193,35 @@ impl App {
         }
     }
 
-    /// 釣れたときと逃げられたときは、その場で声が出る。
+    /// 釣れたとき、野菜がとれたときなどは、その場で声が出る。
     fn cheer_or_sigh(&mut self, event: &Event) {
-        let v = self.world.get(event.who);
-        if matches!(event.kind, EventKind::Fished(_))
-            && v.bubble.is_none()
-            && v.thinking == 0.
-            && let Some(catch) = v.catch
-        {
-            let line = catch.lines(event.who)[(self.now * 10.) as usize % 2];
-            self.world.say(event.who, line.into());
+        let who = event.who;
+        let v = self.world.get(who);
+        if v.bubble.is_some() || v.thinking > 0. || v.indoors() {
+            return;
         }
+        let line = match (event.kind, v.catch) {
+            (EventKind::Fished(_), Some(catch)) => {
+                catch.lines(who)[(self.now * 10.) as usize % 2].into()
+            }
+            (EventKind::Harvested(crop), _) => crop.line(who),
+            // 4 匹が一度に話さないように、近くの 1 匹だけ
+            (EventKind::Built(work), _)
+                if v.place == Place::Site(work) && !self.announced(work) =>
+            {
+                work.line(who)
+            }
+            _ => return,
+        };
+        self.world.say(who, line);
+    }
+
+    /// できあがったことを、だれかがもう言っているか。
+    fn announced(&self, work: Work) -> bool {
+        self.world.villagers.iter().any(|v| {
+            let said = v.bubble.as_ref().map(|b| b.text.as_str());
+            said == Some(work.line(v.who).as_str())
+        })
     }
 
     fn talk(&mut self, now: f64) {
@@ -286,8 +312,12 @@ impl App {
         let found = Memory::read(dir)?;
         if found.is_some() && found != self.on_disk {
             let mut old = Memory::parse(dir, found.as_deref().unwrap_or_default());
+            self.memory.island = Some(self.world.island.clone());
             old.absorb(&self.memory);
             self.memory = old;
+            if let Some(island) = self.memory.island.clone() {
+                self.world.island = island;
+            }
             self.on_disk = found;
             self.remember_friends();
         }
@@ -297,6 +327,7 @@ impl App {
     fn save(&mut self) {
         let Some(dir) = self.data.clone() else { return };
         let result = self.join_disk(&dir).and_then(|()| {
+            self.memory.island = Some(self.world.island.clone());
             // 夜の間など、変わっていなければ書かない
             if Some(self.memory.to_json()) != self.on_disk {
                 self.on_disk = Some(self.memory.save(&dir)?);
@@ -555,12 +586,51 @@ mod tests {
     #[test]
     fn the_island_goes_on_while_the_screen_is_off() {
         let mut a = app(12.);
-        a.world.villagers[0].left = 100.;
+        a.world.villagers.iter_mut().for_each(|v| v.left = 100.);
         for i in 1..=20 {
             a.idle(a.started + std::time::Duration::from_secs(i));
         }
         let left = a.world.villagers[0].left;
         assert!((left - 80.).abs() < 0.5, "{left}");
+    }
+
+    #[test]
+    fn the_island_is_still_grown_after_a_restart() {
+        let dir = std::env::temp_dir().join(format!("hakoniwa-grown-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let start = |day: i32| {
+            let options = Options {
+                seed: Some(3),
+                weather: Some(Weather::Sunny),
+                data: Some(dir.clone()),
+                ..Options::default()
+            };
+            App::new(options, Clock { day, hour: 9. })
+        };
+        let mut a = start(50);
+        while !a.world.island.done(crate::island::Work::Bench) {
+            a.world.island.build(10.);
+        }
+        let grown = a.world.island.clone();
+        a.save();
+        // 1 か月後に電源を入れる
+        let b = start(80);
+        assert_eq!(b.world.island, grown);
+        let ripe = b.world.island.field(80.).iter().all(|f| f.1 == 4);
+        assert!(ripe);
+        // USB メモリが後から見えたとき
+        let mut c = App::new(
+            Options {
+                seed: Some(3),
+                ..Options::default()
+            },
+            Clock { day: 81, hour: 9. },
+        );
+        c.data = Some(dir.clone());
+        c.save();
+        assert_eq!(c.world.island, grown);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

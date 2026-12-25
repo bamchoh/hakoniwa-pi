@@ -3,6 +3,8 @@ use crate::{
     card::Card,
     chara::{self, Bubbles, Light, Pose, arrange, ellipse, lit},
     decor::{self, Decor, Look},
+    garden,
+    island::Work,
     paint::{Align, Face, Layer, Painter, Rect, color, mix, rect},
     play::Play,
     season::{Festival, Season},
@@ -100,6 +102,7 @@ enum Thing {
     Lamp,
     Swing,
     Castle,
+    Work(Work, u8),
     Decor(Decor),
 }
 
@@ -122,6 +125,7 @@ fn props(look: Look) -> Vec<Prop> {
             Thing::Lamp => (50., 150.),
             Thing::Swing => (200., 212.),
             Thing::Castle => (110., 90.),
+            Thing::Work(work, stage) => garden::places(work, stage)[0].0,
             Thing::Decor(decor) => decor.size(),
         };
         list.push(Prop {
@@ -141,7 +145,7 @@ fn props(look: Look) -> Vec<Prop> {
         add(Thing::House(who), x, y);
     }
     add(Thing::BigTree, 755., 872.);
-    add(Thing::Lamp, 1010., 540.);
+    add(Thing::Lamp, 1085., 548.);
     add(Thing::Swing, 1318., 668.);
     if look.snow == 0 {
         add(Thing::Castle, 520., 852.);
@@ -170,6 +174,11 @@ fn props(look: Look) -> Vec<Prop> {
     ];
     for (i, (x, y)) in bushes.into_iter().enumerate() {
         add(Thing::Bush(i as u8), x, y);
+    }
+    for (work, stage) in Work::ALL.into_iter().zip(look.works) {
+        for (_, (x, y)) in garden::places(work, stage) {
+            add(Thing::Work(work, stage), x, y);
+        }
     }
     for (decor, x, y) in decor::list(look) {
         add(Thing::Decor(decor), x, y);
@@ -210,6 +219,9 @@ impl Prop {
         };
         match self.thing {
             Thing::Decor(decor) => decor.draw(p, (x, y), light, glow),
+            Thing::Work(work, stage) => {
+                garden::work(p, light, (work, stage), (x, y), glow, look);
+            }
             Thing::Bush(i) => {
                 shade(p, 42., 8.);
                 leaves(
@@ -532,27 +544,7 @@ fn ground(p: &mut Painter, light: Light, look: Look) {
             );
         }
     }
-    // 畑
-    p.rect(
-        rect(FIELD.x - 6., FIELD.y - 4., FIELD.w + 12., FIELD.h + 10.),
-        16.,
-        c(0x9a7450),
-    );
-    for row in 0..3 {
-        let y = FIELD.y + 14. + row as f32 * 34.;
-        p.rect(rect(FIELD.x + 8., y, FIELD.w - 16., 22.), 10., c(0x7d5a3c));
-        for i in 0..8 {
-            let x = FIELD.x + 30. + i as f32 * 31.;
-            for side in [-1., 1.] {
-                p.polygon(&ellipse(x + side * 6., y + 3., 7., 4.5), c(0x86c65a));
-            }
-            if row == 1 {
-                // 冬は大根、ほかの季節はトマト
-                let winter = look.season == Season::Winter;
-                p.circle(x, y + 5., 5.5, c(if winter { 0xffffff } else { 0xf0604e }));
-            }
-        }
-    }
+    garden::field(p, light, look, FIELD);
 }
 
 /// 毎秒何度か変わる小さな物。同じ値なら同じ絵になる。
@@ -979,6 +971,7 @@ impl Scene {
         for (i, prop) in self.props.iter().enumerate() {
             let on = match prop.thing {
                 Thing::Lamp => night,
+                Thing::Work(Work::Pier | Work::Lanterns, _) => night,
                 Thing::Swing => world
                     .villagers
                     .iter()
@@ -1213,6 +1206,15 @@ mod tests {
     struct Canvas(Image, PipelineRuntime, Fonts);
 
     impl Canvas {
+        /// 島と置き物だけを描く。
+        fn look(&mut self, look: Look) {
+            let mut p = Painter::new(&mut self.0, &mut self.1, &self.2);
+            ground(&mut p, [1.; 3], look);
+            for prop in props(look) {
+                prop.draw(&mut p, [1.; 3], true, look);
+            }
+        }
+
         fn new() -> Self {
             let image = Image::new(1920, 1080, PixelFormat::Prgb32);
             Self(image, PipelineRuntime::new(), Fonts::load().unwrap())
@@ -1335,6 +1337,57 @@ mod tests {
             let mut c = Canvas::new();
             c.draw(&mut Scene::default(), &w, 0., true);
             assert!(!seen.iter().any(|s| s == c.0.data()), "day {day}");
+            seen.push(c.0.data().to_vec());
+        }
+    }
+
+    #[test]
+    fn works_and_vegetables_show_and_fit() {
+        let mut look = Look::default();
+        let bare = {
+            let mut c = Canvas::new();
+            c.look(look);
+            c
+        };
+        let mut seen: Vec<Vec<u8>> = vec![bare.0.data().to_vec()];
+        for (i, work) in Work::ALL.into_iter().enumerate() {
+            for stage in 1..=4 {
+                look = Look::default();
+                look.works[i] = stage;
+                look.snow = u8::from(stage == 4);
+                let mut plain = Canvas::new();
+                plain.look(Look {
+                    works: [0; 5],
+                    ..look
+                });
+                let mut c = Canvas::new();
+                c.look(look);
+                assert!(!seen.iter().any(|s| s == c.0.data()), "{work:?} {stage}");
+                // 置き場所の外には、はみ出さない
+                let places = garden::places(work, stage);
+                let (a, b) = (c.0.data(), plain.0.data());
+                for (k, _) in a
+                    .chunks(4)
+                    .zip(b.chunks(4))
+                    .enumerate()
+                    .filter(|(_, (a, b))| a != b)
+                {
+                    let (x, y) = ((k % 1920) as f32, (k / 1920) as f32);
+                    let inside = places.iter().any(|((w, h), (px, py))| {
+                        rect(px - w / 2., py - h + 14., *w, *h).contains(x, y)
+                    });
+                    assert!(inside, "{work:?} {stage} {x} {y}");
+                }
+                seen.push(c.0.data().to_vec());
+            }
+        }
+        for crop in crate::island::Crop::ALL {
+            let mut c = Canvas::new();
+            c.look(Look {
+                field: [(crop, 4); 3],
+                ..Look::default()
+            });
+            assert!(!seen.iter().any(|s| s == c.0.data()), "{crop:?}");
             seen.push(c.0.data().to_vec());
         }
     }

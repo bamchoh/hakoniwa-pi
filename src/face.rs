@@ -128,7 +128,8 @@ pub fn of(v: &Villager, seconds: f64) -> Face {
     match v.action {
         Action::Play(_) => turn(&[Face::Focus, Face::Smile]),
         Action::Fish => turn(&[Face::Focus, Face::Focus, Face::Focus, Face::Curious]),
-        Action::Farm => turn(&[Face::Focus, Face::Smile]),
+        Action::Farm if v.harvest.is_some() => Face::Smile,
+        Action::Farm | Action::Build => turn(&[Face::Focus, Face::Smile]),
         Action::Chat(_) => turn(&[Face::Smile, Face::Curious, Face::Normal]),
         _ => turn(&[
             Face::Normal,
