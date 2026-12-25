@@ -1,11 +1,13 @@
-//! 住人の行動の一覧と、吹き出し、カードの見本を作る。 cargo run --example sheet FILE [wear]
+//! 住人の行動の一覧と、吹き出し、カードの見本を作る。 cargo run --example sheet FILE [wear|face|play]
 //!
-//! `wear` を付けると、衣装と雨具の見本になる。
+//! `wear` は衣装と雨具、`face` は表情、`play` は遊びと畑仕事の見本になる。
 use hakoniwa::{
     card::Card,
     chara::{Bubbles, Pose, arrange},
+    face::Face,
     memory::{DiaryPage, Memory},
     paint::{Fonts, Painter, color, rect},
+    play::Play,
     season::Festival,
     villager::{Action, Gear, Who},
     world::{Clock, World},
@@ -37,7 +39,52 @@ fn main() {
             Pose::new(&v, 0.7).draw(&mut p, [1.; 3]);
         }
     }
-    if std::env::args().nth(2).is_some() {
+    let kind = std::env::args().nth(2);
+    if matches!(kind.as_deref(), Some("face" | "play")) {
+        p.rect(rect(0., 0., 1920., 1080.), 0., color(0x9ad57e, 1.));
+        let faces = [
+            Face::Normal,
+            Face::Smile,
+            Face::Laugh,
+            Face::Joy,
+            Face::Surprise,
+            Face::Curious,
+            Face::Think,
+            Face::Focus,
+            Face::Sleepy,
+            Face::Worry,
+            Face::Grumpy,
+            Face::Asleep,
+        ];
+        for (row, who) in Who::ALL.into_iter().enumerate() {
+            let mut v = world.get(who).clone();
+            let y = 220. + row as f32 * 262.;
+            if kind.as_deref() == Some("face") {
+                for (i, face) in faces.into_iter().enumerate() {
+                    v.pos = (90. + i as f32 * 158., y);
+                    let mut pose = Pose::new(&v, 0.7);
+                    pose.face = face;
+                    pose.draw(&mut p, [1.; 3]);
+                }
+                continue;
+            }
+            for (i, play) in Play::ALL.into_iter().enumerate() {
+                v.pos = (110. + i as f32 * 185., y);
+                v.action = Action::Play(play);
+                let gear = v.gear(matches!(play, Play::Puddle | Play::Snow));
+                Pose::new(&v, 0.35).dress(gear, None).draw(&mut p, [1.; 3]);
+            }
+            v.action = Action::Farm;
+            for i in 0..3 {
+                v.pos = (1420. + i as f32 * 185., y);
+                let seconds = f64::from((i + 3 - who as i32 % 3) % 3) * 20. + 0.4;
+                Pose::new(&v, seconds).draw(&mut p, [1.; 3]);
+            }
+        }
+        image.write_to_file(path).unwrap();
+        return;
+    }
+    if kind.is_some() {
         // 衣装と雨具
         p.rect(rect(0., 0., 1920., 1080.), 0., color(0x9ad57e, 1.));
         let mut wear: Vec<_> = Festival::ALL.map(|f| (Gear::None, Some(f))).to_vec();

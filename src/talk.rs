@@ -152,11 +152,14 @@ fn scene(who: Who, world: &World) -> String {
         (Action::Eat, _) => "広場でおやつを食べている",
         (Action::Sunbathe, _) => "日なたぼっこをしている",
         (Action::Walk, _) => "島を散歩している",
+        (Action::Play(play), _) => play.doing(who),
         (_, Place::Field) => "畑のそばにいる",
         (_, Place::Pond) => "池のそばにいる",
         (_, Place::Tree) => "大きな木の下にいる",
         (_, Place::Home(_)) => "家の前にいる",
         (_, Place::Plaza) => "広場にいる",
+        (_, Place::Swing) => "ブランコのそばにいる",
+        (_, Place::Sandbox) => "砂場のそばにいる",
     };
     let sky = match world.weather {
         Weather::Sunny => "晴れた",
@@ -228,6 +231,10 @@ fn story(who: Who, kind: EventKind) -> (String, String, Vec<&'static str>) {
             let (fact, plain, words) = f.story();
             (fact.into(), plain, words)
         }
+        EventKind::Played(play) => {
+            let (fact, plain, words) = play.story();
+            (fact.into(), plain, words)
+        }
         EventKind::RainStarted => ("雨が降った。".into(), "とちゅうで雨が降ってきた", &["雨"]),
         EventKind::SnowStarted => ("雪が降った。".into(), "とちゅうで雪が降ってきた", &["雪"]),
         EventKind::Walked => (
@@ -265,6 +272,7 @@ fn highlights<'a>(events: &[&'a Event]) -> Vec<&'a Event> {
         EventKind::Enjoyed(_) => 0,
         EventKind::Chatted(_) => 1,
         EventKind::Overslept => 2,
+        EventKind::Played(_) => 2,
         EventKind::Fished(false) | EventKind::Farmed => 3,
         EventKind::RainStarted | EventKind::SnowStarted => 4,
         EventKind::Napped | EventKind::Sunbathed => 5,
@@ -444,6 +452,9 @@ pub fn fallback(topic: &Topic, world: &World, memory: &Memory, seed: u64) -> Str
         && rng.next() < 0.5
     {
         return festival.lines(who)[(rng.next() * 2.) as usize].into();
+    }
+    if let (Topic::Mutter(_), Action::Play(play)) = (topic, world.get(who).action) {
+        return play.lines(who)[(rng.next() * 2.) as usize].into();
     }
     let mut pick = |list: &[&str]| list[(rng.next() * list.len() as f32) as usize].to_string();
     match topic {
@@ -752,10 +763,12 @@ impl Director {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::season::Festival;
     use crate::world::Clock;
+    use crate::{play::Play, season::Festival};
 
-    const KINDS: [EventKind; 15] = [
+    const KINDS: [EventKind; 17] = [
+        EventKind::Played(Play::Swing),
+        EventKind::Played(Play::Puddle),
         EventKind::Enjoyed(Festival::Christmas),
         EventKind::Woke,
         EventKind::Overslept,
@@ -952,6 +965,45 @@ mod tests {
                 );
                 let page = accept(&Topic::Diary(who, 7), &raw, &[&told]);
                 assert_eq!(page, Some(raw), "{f:?} {who:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn play_lines_and_stories_always_pass_accept() {
+        for play in Play::ALL {
+            for who in Who::ALL {
+                for line in play.lines(who) {
+                    let topic = Topic::Mutter(who);
+                    assert_eq!(
+                        accept(&topic, line, &[]).as_deref(),
+                        Some(line),
+                        "{play:?} {who:?}"
+                    );
+                }
+                let told = event(who, EventKind::Played(play));
+                let raw = format!(
+                    "{}{}",
+                    story(who, told.kind).1,
+                    story(who, EventKind::Ate).1
+                );
+                let page = accept(&Topic::Diary(who, 7), &raw, &[&told]);
+                assert_eq!(page, Some(raw), "{play:?} {who:?}");
+                let mut w = world(12.);
+                // 行事のない日
+                w.step(
+                    0.1,
+                    Clock {
+                        day: 110,
+                        hour: 12.,
+                    },
+                );
+                w.villagers[who as usize].action = Action::Play(play);
+                let line = fallback(&Topic::Mutter(who), &w, &Memory::default(), 3);
+                assert!(
+                    play.lines(who).contains(&line.as_str()),
+                    "{play:?} {who:?} {line}"
+                );
             }
         }
     }

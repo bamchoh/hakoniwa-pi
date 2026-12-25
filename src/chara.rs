@@ -1,7 +1,9 @@
 //! 住人の絵。足もとの位置を原点にして、図形だけで描く。
 use crate::{
     costume,
-    paint::{Align, Face, Painter, Rect, color, mix, rect},
+    face::{self, Face},
+    paint::{self, Align, Painter, Rect, color, mix, rect},
+    play::Play,
     season::Festival,
     villager::{Action, Gear, Villager, Who},
     world::World,
@@ -19,6 +21,11 @@ pub struct Pose {
     left: bool,
     gear: Gear,
     festival: Option<Festival>,
+    pub face: Face,
+    /// せりふを言っているか、食べている。
+    talk: bool,
+    /// 畑ですること。0 水やり、1 くわ、2 収穫。
+    chore: u8,
 }
 
 /// 1 周期のコマ数。
@@ -85,6 +92,13 @@ impl Pose {
             left: v.facing_left,
             gear: Gear::None,
             festival: None,
+            face: face::of(v, seconds),
+            talk: action == Action::Eat || (v.bubble.is_some() && v.thinking == 0.),
+            chore: if action == Action::Farm {
+                ((seconds / 20.) as usize + v.who as usize) as u8 % 3
+            } else {
+                0
+            },
         }
     }
 
@@ -92,6 +106,13 @@ impl Pose {
     pub fn dress(mut self, gear: Gear, festival: Option<Festival>) -> Self {
         // カッパのフードをかぶるときは、衣装をぬぐ
         (self.gear, self.festival) = (gear, festival.filter(|_| gear != Gear::Raincoat));
+        // 雨の日に、水やりはしない
+        if gear != Gear::None && self.action == Action::Farm && self.chore == 0 {
+            self.chore = 1;
+        }
+        if gear != Gear::None && self.who == Who::Tsumugi && self.face == Face::Normal {
+            self.face = Face::Grumpy;
+        }
         self
     }
 
@@ -101,6 +122,8 @@ impl Pose {
         match self.action {
             Action::Fish => rect(x - 64., y - 170., 272., 226.),
             Action::Nap => rect(x - 64., y - 170., 150., 184.),
+            Action::Play(Play::Swing) => rect(x - 134., y - 204., 268., 222.),
+            Action::Play(_) | Action::Farm => rect(x - 80., y - 194., 160., 216.),
             _ if self.gear == Gear::Umbrella => rect(x - 78., y - 190., 156., 204.),
             _ => rect(x - 64., y - 170., 134., 184.),
         }
@@ -115,7 +138,6 @@ impl Pose {
         let Look { fur, pale, accent } = look(self.who);
         let c = |hex: u32| color(lit(hex, light), 1.);
         let dark = |hex: u32| color(lit(mix(hex, 0x3a2c28, 0.18), light), 1.);
-        let ink = c(0x4a3a38);
         let coat = self.gear == Gear::Raincoat;
         // カッパは耳の形のフードまで、その子の色
         let cover = if coat { accent } else { fur };
@@ -123,18 +145,41 @@ impl Pose {
         let walk = self.action == Action::Walk;
         let nap = matches!(self.action, Action::Nap | Action::Sleep);
         let side = if self.left { -1. } else { 1. };
-        let hop = if walk { sway.abs() * 7. } else { 0. };
+        let hop = sway.abs()
+            * match self.action {
+                Action::Walk => 7.,
+                Action::Play(Play::Puddle) => 18.,
+                Action::Play(Play::Ball | Play::Snow) => 5.,
+                Action::Play(Play::Music) => 3.,
+                _ => 0.,
+            };
         // 息をするように、ほんの少し伸び縮みする
         let breath = if walk { 0. } else { sway * 1.2 };
-        let (x, ground) = (self.x, self.y);
-        let y = ground - hop;
+        let (mut x, ground) = (self.x, self.y);
+        let mut y = ground - hop;
+        if self.action == Action::Play(Play::Swing) {
+            // 上の棒からつり下がって、ゆれる
+            let top = (x, y - 172.);
+            let (s, k) = (sway * 0.42).sin_cos();
+            (x, y) = (top.0 + s * 160., top.1 + k * 160.);
+            p.polygon(&ellipse(x, ground, 30., 7.), color(0x1c2430, 0.16));
+            for dx in [-1., 1.] {
+                let end = (x + dx * 33., y - 14.);
+                p.lines(&[(top.0 + dx * 17., top.1), end], 3.2, c(0xd9c08c));
+            }
+            p.lines(&[(x - 36., y - 12.), (x + 36., y - 12.)], 8., c(0xa8744a));
+        }
+        if self.action == Action::Play(Play::Puddle) {
+            p.polygon(&ellipse(x, ground + 2., 54., 14.), c(0x7cb8dc));
+            p.polygon(&ellipse(x - 6., ground, 38., 8.), c(0xa4d4ee));
+        }
         let sink = if nap { 12. } else { 0. };
         let head = y - 68. - breath + sink;
 
-        p.polygon(
-            &ellipse(x, ground, 34. - hop, 9. - hop * 0.3),
-            color(0x1c2430, 0.2),
-        );
+        if self.action != Action::Play(Play::Swing) {
+            let (w, h) = (34. - hop * 0.8, 9. - hop * 0.25);
+            p.polygon(&ellipse(x, ground, w, h), color(0x1c2430, 0.2));
+        }
 
         let umbrella = self.gear == Gear::Umbrella;
         let canopy = (x - side * 8., head - 37.);
@@ -252,47 +297,15 @@ impl Pose {
             Who::Sora => {}
         }
 
-        // 顔
-        for dx in [-15., 15.] {
-            let (ex, ey) = (x + look + dx, head + 1.);
-            if nap || self.blink {
-                p.lines(&[(ex - 5., ey), (ex, ey + 2.5), (ex + 5., ey)], 2.6, ink);
-            } else {
-                p.polygon(&ellipse(ex, ey, 4., 5.2), ink);
-                p.circle(ex + 1.3, ey - 1.8, 1.5, c(0xffffff));
-            }
-            p.polygon(
-                &ellipse(ex + dx * 0.36, ey + 10., 5.5, 3.5),
-                color(lit(0xf08a8a, light), 0.55),
-            );
-        }
-        let (nx, ny) = (x + look, head + 9.);
-        if self.who == Who::Nami {
-            p.polygon(
-                &[(nx - 8., ny - 2.), (nx + 8., ny - 2.), (nx, ny + 8.)],
-                c(0xf0a04a),
-            );
-        } else {
-            let nose = if self.who == Who::Mochi {
-                0x5a4038
-            } else {
-                0xe58a8a
-            };
-            p.polygon(&ellipse(nx, ny - 2., 4., 3.), c(nose));
-            let talking = matches!(self.action, Action::Chat(_) | Action::Eat);
-            if talking && (self.beat / 4).is_multiple_of(2) {
-                p.polygon(&ellipse(nx, ny + 6., 4.5, 4.), c(0xb8555a));
-            } else {
-                let mouth = [
-                    (nx - 6., ny + 3.),
-                    (nx - 3., ny + 5.5),
-                    (nx, ny + 3.),
-                    (nx + 3., ny + 5.5),
-                    (nx + 6., ny + 3.),
-                ];
-                p.lines(&mouth, 2., ink);
-            }
-        }
+        let talking = self.talk && (self.beat / 4).is_multiple_of(2);
+        face::draw(
+            self.face,
+            self.who,
+            p,
+            light,
+            (x + look, head, side),
+            (self.blink, talking),
+        );
 
         // 首に巻いた布
         if !coat {
@@ -354,7 +367,7 @@ impl Pose {
                 hand(p, 20., -30.);
                 hand(p, 8., -24.);
             }
-            Action::Farm => {
+            Action::Farm if self.chore == 0 => {
                 // じょうろを傾けて水をまく
                 let (cx, cy) = (x + side * 36., y - 36. + sway * 2.);
                 for i in 0..4u8 {
@@ -371,6 +384,62 @@ impl Pose {
                 p.rect(rect(cx - 10., cy - 10., 20., 18.), 5., c(0x6fbfb5));
                 hand(p, side * 25., -30.);
                 hand(p, -side * 24., -24.);
+            }
+            Action::Farm if self.chore == 1 => {
+                // くわをふり上げて、おろす
+                let up = (sway + 1.) / 2.;
+                let grip = (x + side * 22., y - 34.);
+                let angle = 0.35 + up * 1.25;
+                let tip = (
+                    grip.0 + side * angle.cos() * 40.,
+                    grip.1 - angle.sin() * 40. + 22.,
+                );
+                let back = (
+                    grip.0 - side * angle.cos() * 14.,
+                    grip.1 + angle.sin() * 14. - 4.,
+                );
+                p.lines(&[back, tip], 4.5, c(0xa87a4c));
+                let blade = (tip.0 + side * 3., tip.1 + 15.);
+                p.lines(&[tip, blade], 9., c(0x9aa4b0));
+                if up < 0.25 {
+                    for dx in [-7., 2., 10.] {
+                        p.circle(blade.0 + dx, blade.1 - dx.abs(), 3., c(0x7d5a3c));
+                    }
+                }
+                hand(p, side * 22., -34.);
+                hand(p, side * 12., -26.);
+            }
+            Action::Farm => {
+                // とれた にんじんを持ち上げる
+                let (cx, cy) = (x + side * 41., y - 40. - (sway + 1.) * 5.);
+                for dx in [-6., 0., 6.] {
+                    p.lines(&[(cx, cy - 10.), (cx + dx, cy - 25.)], 4., c(0x64b054));
+                }
+                p.polygon(
+                    &[(cx - 9., cy - 11.), (cx + 9., cy - 11.), (cx, cy + 16.)],
+                    c(0xf08a3a),
+                );
+                hand(p, side * 33., cy - y + 6.);
+                // かご
+                let bx = x - side * 34.;
+                for dx in [-9., 0., 9.] {
+                    p.circle(
+                        bx + dx,
+                        y - 19.,
+                        6.5,
+                        c(if dx == 0. { 0xf4f4ec } else { 0xe8604e }),
+                    );
+                }
+                p.polygon(
+                    &[
+                        (bx - 18., y - 18.),
+                        (bx + 18., y - 18.),
+                        (bx + 14., y),
+                        (bx - 14., y),
+                    ],
+                    c(0xc89a5e),
+                );
+                hand(p, -side * 22., -24.);
             }
             Action::Eat => {
                 let up = if self.beat < BEATS / 2 { 8. } else { 0. };
@@ -399,9 +468,212 @@ impl Pose {
                 hand(p, side * 28., -38. - sway * 5.);
                 hand(p, -side * 24., -24.);
             }
+            Action::Play(play) => self.play(play, p, light, (x, y, head, side)),
             Action::Idle => {
                 hand(p, -25., -24.);
                 hand(p, 25., -24.);
+            }
+        }
+    }
+}
+
+impl Pose {
+    /// 遊びの手と道具。
+    fn play(
+        &self,
+        play: Play,
+        p: &mut Painter,
+        light: Light,
+        (x, y, head, side): (f32, f32, f32, f32),
+    ) {
+        let c = |hex: u32| color(lit(hex, light), 1.);
+        let Look { fur, accent, .. } = look(self.who);
+        let coat = self.gear == Gear::Raincoat;
+        let arm = c(mix(if coat { accent } else { fur }, 0x3a2c28, 0.08));
+        let (sway, ground) = (self.sway(), self.y);
+        let phase = f32::from(self.beat) / f32::from(BEATS);
+        let hand = |p: &mut Painter, dx: f32, dy: f32| {
+            p.polygon(&ellipse(x + dx, y + dy, 8., 9.), arm);
+        };
+        match play {
+            Play::Swing => {
+                hand(p, -31., -36.);
+                hand(p, 31., -36.);
+            }
+            Play::Ball => {
+                // 手と地面の間ではねる
+                let (bx, by) = (x + side * 50., ground - 13. - sway.abs() * 34.);
+                p.polygon(&ellipse(bx, ground, 11., 3.5), color(0x1c2430, 0.18));
+                p.circle(bx, by, 13., c(0xf2685c));
+                p.polygon(&ellipse(bx, by, 5., 13.), c(0xffffff));
+                p.circle(bx - 4., by - 6., 2.6, color(lit(0xffffff, light), 0.7));
+                hand(p, side * 32., -40. - sway.abs() * 12.);
+                hand(p, -side * 25., -26.);
+            }
+            Play::Music => {
+                self.instrument(p, light, (x, y, side));
+                for i in 0..2u8 {
+                    let t = (phase + f32::from(i) * 0.5).fract();
+                    let alpha = (t * 5.).min((1. - t) * 3.).clamp(0., 1.);
+                    let nx =
+                        x + side * (46. + 10. * (t * 6.).sin()) * if i == 0 { 1. } else { -1. };
+                    let ny = head - 10. - 44. * t;
+                    let hex = lit(if i == 0 { 0xf0708c } else { 0x5a8fd0 }, light);
+                    p.polygon(&ellipse(nx, ny, 5.5, 4.2), color(hex, alpha));
+                    let stem = [(nx + 4.5, ny), (nx + 4.5, ny - 17.), (nx + 11., ny - 12.)];
+                    p.lines(&stem, 2.6, color(hex, alpha));
+                }
+            }
+            Play::Read => {
+                let (bx, by) = (x + side * 3., y - 30.);
+                for s in [-1., 1.] {
+                    let page = |out: f32, drop: f32| {
+                        [
+                            (bx, by - 9. + drop),
+                            (bx + s * out, by - 14. + drop),
+                            (bx + s * out, by + 9. + drop),
+                            (bx, by + 14. + drop),
+                        ]
+                    };
+                    p.polygon(&page(27., 2.5), c(accent));
+                    p.polygon(&page(24., 0.), c(0xfffaf0));
+                    for dy in [-5., 1.] {
+                        let line = [(bx + s * 6., by + dy), (bx + s * 19., by + dy - 2.5)];
+                        p.lines(&line, 1.8, c(0xc8bcae));
+                    }
+                }
+                hand(p, -24. + side * 3., -24.);
+                hand(p, 26. + side * 3., -24.);
+            }
+            Play::Sand => {
+                let dig = sway * 6.;
+                let (sx, sy) = (x + side * 33., y - 22. + dig);
+                p.lines(
+                    &[(sx - side * 6., sy - 14.), (sx + side * 5., sy + 6.)],
+                    4.,
+                    c(0xf2c14e),
+                );
+                p.polygon(&ellipse(sx + side * 8., sy + 12., 6.5, 9.), c(0xf28a5a));
+                if dig < 0. {
+                    for (dx, dy) in [(6., 0.), (12., 5.), (2., 6.)] {
+                        p.circle(sx + side * dx, sy + dy, 2.6, c(0xe8cf98));
+                    }
+                }
+                let bx = x - side * 38.;
+                p.polygon(
+                    &[
+                        (bx - 12., y - 20.),
+                        (bx + 12., y - 20.),
+                        (bx + 9., y),
+                        (bx - 9., y),
+                    ],
+                    c(0x6fb7e0),
+                );
+                p.polygon(&ellipse(bx, y - 20., 12., 5.), c(0xf0dcaa));
+                hand(p, side * 26., -34. + dig);
+                hand(p, -side * 25., -26.);
+            }
+            Play::Puddle => {
+                hand(p, -31., -40. - sway.abs() * 6.);
+                hand(p, 31., -40. - sway.abs() * 6.);
+                // 着地のしぶき
+                let t = 1. - sway.abs();
+                if t > 0.35 {
+                    for (dx, up) in [(-48., 12.), (-34., 22.), (34., 22.), (48., 12.)] {
+                        let at = (self.x + dx * (0.75 + 0.3 * t), ground - up * t);
+                        p.circle(at.0, at.1, 4., c(0xb4dff4));
+                    }
+                }
+            }
+            Play::Snow => {
+                let (bx, r) = (x + side * 47., 21.);
+                p.polygon(&ellipse(bx, ground, 20., 5.), color(0x1c2430, 0.16));
+                p.circle(bx, ground - r + 2., r, c(0xe2ebf6));
+                p.circle(bx - 2., ground - r, r - 3., c(0xffffff));
+                // ころがる印
+                let a = side * phase * std::f32::consts::TAU;
+                for k in [0., 2.1, 4.2] {
+                    let at = (bx + (a + k).cos() * 11., ground - r + (a + k).sin() * 11.);
+                    p.circle(at.0, at.1, 2.4, c(0xcddbea));
+                }
+                hand(p, side * 27., -32.);
+                hand(p, side * 22., -22.);
+            }
+        }
+    }
+
+    fn instrument(&self, p: &mut Painter, light: Light, (x, y, side): (f32, f32, f32)) {
+        let c = |hex: u32| color(lit(hex, light), 1.);
+        let Look { fur, .. } = look(self.who);
+        let arm = c(mix(fur, 0x3a2c28, 0.08));
+        let beat = self.sway();
+        let hand = |p: &mut Painter, dx: f32, dy: f32| {
+            p.polygon(&ellipse(x + dx, y + dy, 8., 9.), arm);
+        };
+        match self.who {
+            Who::Mochi => {
+                // たいこ
+                p.rect(rect(x - 24., y - 26., 48., 24.), 5., c(0xe0584c));
+                p.lines(
+                    &[
+                        (x - 22., y - 22.),
+                        (x - 11., y - 6.),
+                        (x, y - 22.),
+                        (x + 11., y - 6.),
+                        (x + 22., y - 22.),
+                    ],
+                    2.4,
+                    c(0xf6d258),
+                );
+                p.polygon(&ellipse(x, y - 27., 25., 7.), c(0xfdf4e2));
+                for (s, up) in [(-1., beat), (1., -beat)] {
+                    let from = (x + s * 31., y - 42. - up * 6.);
+                    let to = (x + s * 10., y - 33. - up * 7.);
+                    p.lines(&[from, to], 3.4, c(0xa87a4c));
+                    p.circle(to.0, to.1, 4., c(0xf4e2c0));
+                    hand(p, s * 31., -42. - up * 6.);
+                }
+            }
+            Who::Sora => {
+                // タンバリン
+                let (tx, ty) = (x + side * 46., y - 38. - beat * 5.);
+                p.circle(tx, ty, 16., c(0xe8a04a));
+                p.circle(tx, ty, 12.5, c(0xfdf4e2));
+                for i in 0..6 {
+                    let (s, k) = (i as f32 * 60. + beat * 12.).to_radians().sin_cos();
+                    p.circle(tx + s * 14.5, ty + k * 14.5, 3., c(0xf6dc78));
+                }
+                hand(p, side * 32., -34. - beat * 5.);
+                hand(p, -side * 26., -34. + beat * 4.);
+            }
+            Who::Tsumugi => {
+                // ギター
+                let (gx, gy) = (x - side * 4., y - 22.);
+                p.lines(&[(gx, gy), (gx + side * 44., gy - 25.)], 6., c(0x8a5a3a));
+                p.lines(
+                    &[(gx + side * 40., gy - 23.), (gx + side * 48., gy - 27.)],
+                    10.,
+                    c(0x6a4430),
+                );
+                p.circle(gx - side * 8., gy + 4., 15., c(0xdc9a52));
+                p.circle(gx + side * 7., gy - 4., 11., c(0xdc9a52));
+                p.circle(gx - side * 1., gy, 5., c(0x5a3a2c));
+                p.lines(
+                    &[(gx - side * 13., gy + 7.), (gx + side * 42., gy - 24.)],
+                    1.4,
+                    c(0xfdf4e2),
+                );
+                hand(p, side * 27., -36.);
+                hand(p, -side * 10., -20. + beat * 4.);
+            }
+            Who::Nami => {
+                // 笛
+                let mouth = (x + side * 7., y - 50.);
+                let end = (x + side * 52., y - 27. + beat * 2.);
+                p.lines(&[mouth, end], 6.5, c(0xf4ead2));
+                p.lines(&[(end.0 - side * 5., end.1 - 3.), end], 9., c(0xb07a4a));
+                hand(p, side * 21., -39.);
+                hand(p, side * 35., -31. + beat * 2.);
             }
         }
     }
@@ -584,7 +856,15 @@ impl Bubbles {
         }
         for (i, line) in self.lines.iter().enumerate() {
             let y = f.y + 11. + i as f32 * SIZE * 1.4;
-            p.text(f.x + 22., y, SIZE, Face::Regular, Align::Left, ink, line);
+            p.text(
+                f.x + 22.,
+                y,
+                SIZE,
+                paint::Face::Regular,
+                Align::Left,
+                ink,
+                line,
+            );
         }
     }
 }
@@ -684,8 +964,29 @@ mod tests {
     };
     use raden::{Image, PipelineRuntime, PixelFormat};
 
+    const FACES: [Face; 12] = [
+        Face::Normal,
+        Face::Smile,
+        Face::Laugh,
+        Face::Joy,
+        Face::Surprise,
+        Face::Curious,
+        Face::Think,
+        Face::Focus,
+        Face::Sleepy,
+        Face::Worry,
+        Face::Grumpy,
+        Face::Asleep,
+    ];
     const DAY: Light = [1.; 3];
-    const ACTIONS: [Action; 9] = [
+    const ACTIONS: [Action; 16] = [
+        Action::Play(Play::Swing),
+        Action::Play(Play::Sand),
+        Action::Play(Play::Ball),
+        Action::Play(Play::Music),
+        Action::Play(Play::Read),
+        Action::Play(Play::Puddle),
+        Action::Play(Play::Snow),
         Action::Idle,
         Action::Walk,
         Action::Nap,
@@ -776,6 +1077,49 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn every_face_looks_different() {
+        for who in Who::ALL {
+            let mut v = world().get(who).clone();
+            v.pos = (900., 600.);
+            let mut seen: Vec<Vec<u8>> = vec![];
+            for face in FACES {
+                let mut pose = Pose::new(&v, 0.8);
+                pose.face = face;
+                let data = paint(|p| pose.draw(p, DAY));
+                assert!(inside(&data, pose.bounds()), "{who:?} {face:?}");
+                assert!(!seen.contains(&data), "{who:?} {face:?}");
+                seen.push(data);
+            }
+        }
+    }
+
+    #[test]
+    fn field_work_changes_and_nobody_waters_in_the_rain() {
+        let mut v = world().get(Who::Nami).clone();
+        v.action = Action::Farm;
+        let chores = |gear| -> Vec<u8> {
+            let at = |i| {
+                Pose::new(&v, f64::from(i) * 20. + 1.)
+                    .dress(gear, None)
+                    .chore
+            };
+            let mut list: Vec<_> = (0..3).map(at).collect();
+            list.sort();
+            list.dedup();
+            list
+        };
+        assert_eq!(chores(Gear::None), [0, 1, 2]);
+        assert_eq!(chores(Gear::Raincoat), [1, 2]);
+        for second in [1., 21., 41.] {
+            v.pos = (900., 600.);
+            for beat in [0., 0.8, 1.7, 2.4] {
+                let pose = Pose::new(&v, second + beat);
+                assert!(inside(&paint(|p| pose.draw(p, DAY)), pose.bounds()));
             }
         }
     }

@@ -4,6 +4,7 @@ use crate::{
     chara::{self, Bubbles, Light, Pose, arrange, ellipse, lit},
     decor::{self, Decor, Look},
     paint::{Align, Face, Layer, Painter, Rect, color, mix, rect},
+    play::Play,
     season::{Festival, Season},
     villager::{Action, Place, Who},
     world::{Weather, World, roads},
@@ -97,6 +98,8 @@ enum Thing {
     Tree(u8),
     Bush(u8),
     Lamp,
+    Swing,
+    Castle,
     Decor(Decor),
 }
 
@@ -117,6 +120,8 @@ fn props(look: Look) -> Vec<Prop> {
             Thing::Tree(_) => (150., 190.),
             Thing::Bush(_) => (100., 60.),
             Thing::Lamp => (50., 150.),
+            Thing::Swing => (200., 212.),
+            Thing::Castle => (110., 90.),
             Thing::Decor(decor) => decor.size(),
         };
         list.push(Prop {
@@ -137,6 +142,10 @@ fn props(look: Look) -> Vec<Prop> {
     }
     add(Thing::BigTree, 755., 872.);
     add(Thing::Lamp, 1010., 540.);
+    add(Thing::Swing, 1318., 668.);
+    if look.snow == 0 {
+        add(Thing::Castle, 520., 852.);
+    }
     for (i, (x, y)) in [
         (585., 325.),
         (960., 300.),
@@ -156,7 +165,7 @@ fn props(look: Look) -> Vec<Prop> {
         (1330., 460.),
         (1640., 720.),
         (1200., 950.),
-        (520., 905.),
+        (606., 948.),
         (330., 830.),
     ];
     for (i, (x, y)) in bushes.into_iter().enumerate() {
@@ -300,6 +309,57 @@ impl Prop {
                         color(lit(0xffffff, light), 0.6),
                     );
                 }
+            }
+            Thing::Swing => {
+                let bar = y - 176.;
+                for s in [-1., 1.] {
+                    for out in [88., 54.] {
+                        let foot = (x + s * out, y - if out < 60. { 6. } else { 0. });
+                        p.polygon(&ellipse(foot.0, foot.1, 9., 3.), color(0x1c2430, 0.18));
+                        p.lines(&[foot, (x + s * 68., bar)], 7., c(0x6fb7e0));
+                    }
+                }
+                p.lines(&[(x - 74., bar), (x + 74., bar)], 9., c(0xf2c14e));
+                if look.snow > 0 {
+                    p.lines(&[(x - 74., bar - 6.), (x + 74., bar - 6.)], 6., c(0xf8fbff));
+                }
+                // だれも乗っていないとき
+                if !glow {
+                    for s in [-1., 1.] {
+                        p.lines(
+                            &[(x + s * 17., bar), (x + s * 17., y - 28.)],
+                            3.,
+                            c(0xd9c08c),
+                        );
+                    }
+                    p.lines(&[(x - 22., y - 27.), (x + 22., y - 27.)], 7., c(0xa8744a));
+                }
+            }
+            Thing::Castle => {
+                let sand = 0xe6cc92;
+                p.polygon(&ellipse(x, y, 44., 9.), c(mix(sand, 0x9a7a50, 0.2)));
+                for (dx, w, h) in [(-24., 22., 34.), (24., 22., 34.), (0., 30., 50.)] {
+                    let (l, t) = (x + dx - w / 2., y - h);
+                    p.rect(
+                        rect(l, t, w, h),
+                        2.,
+                        c(if dx == 0. { sand } else { 0xdcc084 }),
+                    );
+                    for i in 0..3 {
+                        let step = w / 3.;
+                        p.rect(
+                            rect(l + i as f32 * step + 1., t - 6., step - 2., 7.),
+                            1.,
+                            c(sand),
+                        );
+                    }
+                }
+                p.rect(rect(x - 6., y - 17., 12., 17.), 6., c(0x9a7a50));
+                p.lines(&[(x, y - 54.), (x, y - 70.)], 2.4, c(0x8a6244));
+                p.polygon(
+                    &[(x, y - 70.), (x + 15., y - 65.), (x, y - 60.)],
+                    c(0xe8604c),
+                );
             }
             Thing::Lamp => {
                 shade(p, 16., 5.);
@@ -447,6 +507,17 @@ fn ground(p: &mut Painter, light: Light, look: Look) {
         let at = (940. + a.cos() * r * 145., 592. + a.sin() * r * 46.);
         p.polygon(&ellipse(at.0, at.1, 11., 5.), c(0xdcc894));
     }
+    // 砂場
+    p.rect(
+        rect(442., 820., 156., 64.),
+        16.,
+        c(mix(0xb98a5a, 0xf4f8ff, snow * 0.4)),
+    );
+    p.rect(
+        rect(450., 826., 140., 50.),
+        11.,
+        c(mix(0xf0dcaa, 0xf4f8ff, snow)),
+    );
     // 池
     let (x, y, rx, ry) = POND;
     p.polygon(&ellipse(x, y, rx + 12., ry + 9.), c(0xcdb98a));
@@ -858,7 +929,7 @@ fn festive(
                 let y = 506. + i as f32 * 42.;
                 let beat = (beat + i as u8 * 4) % 12;
                 list.push(Moving::Carp {
-                    x: 1470.,
+                    x: decor::EAST.0 + 5.,
                     y,
                     size,
                     beat,
@@ -908,6 +979,10 @@ impl Scene {
         for (i, prop) in self.props.iter().enumerate() {
             let on = match prop.thing {
                 Thing::Lamp => night,
+                Thing::Swing => world
+                    .villagers
+                    .iter()
+                    .any(|v| v.action == Action::Play(Play::Swing)),
                 Thing::BigTree => night && look.festival == Some(Festival::Christmas),
                 Thing::Decor(decor) => night && decor.glows(),
                 // 夜でも、寝たら明かりを消す

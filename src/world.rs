@@ -1,6 +1,7 @@
 //! 島の進行。描画も言語モデルも知らない。
 use serde::{Deserialize, Serialize};
 
+use crate::play::Play;
 use crate::season::{Festival, festival};
 use crate::villager::{Action, Bubble, Needs, Place, Villager, Who};
 
@@ -47,6 +48,7 @@ pub enum EventKind {
     RainStarted,
     SnowStarted,
     Walked,
+    Played(Play),
     /// 行事を楽しんだ。
     Enjoyed(Festival),
 }
@@ -99,7 +101,7 @@ impl Rng {
 }
 
 /// 道の交わる所と、場所の前。
-const NODES: [(f32, f32); 11] = [
+const NODES: [(f32, f32); 13] = [
     (400., 480.),
     (760., 410.),
     (1160., 410.),
@@ -111,8 +113,10 @@ const NODES: [(f32, f32); 11] = [
     (470., 770.),
     (1130., 800.),
     (760., 900.),
+    (1318., 645.),
+    (520., 850.),
 ];
-const ROADS: [(usize, usize); 15] = [
+const ROADS: [(usize, usize); 17] = [
     (0, 4),
     (1, 4),
     (1, 5),
@@ -128,6 +132,8 @@ const ROADS: [(usize, usize); 15] = [
     (7, 9),
     (7, 10),
     (7, 8),
+    (6, 11),
+    (8, 12),
 ];
 
 /// 絵を描くために、道の線を返す。
@@ -142,6 +148,8 @@ fn node(place: Place) -> usize {
         Place::Field => 8,
         Place::Pond => 9,
         Place::Tree => 10,
+        Place::Swing => 11,
+        Place::Sandbox => 12,
     }
 }
 
@@ -153,6 +161,9 @@ pub fn spot(place: Place, who: Who) -> (f32, f32) {
         // 池のふちに並ぶ
         Place::Pond => [(65., -58.), (-10., 0.), (75., 25.), (140., 93.)][who as usize],
         Place::Field => [(-110., 0.), (-45., 20.), (15., -6.), (75., 14.)][who as usize],
+        // 乗る子が真ん中。順番にしか来ない
+        Place::Swing => (0., 24.),
+        Place::Sandbox => [(-84., 0.), (-32., 36.), (34., 36.), (86., 2.)][who as usize],
         _ => [(-105., -8.), (-35., 24.), (35., -14.), (105., 18.)][who as usize],
     };
     (x + dx, y + dy)
@@ -206,7 +217,7 @@ fn route(from: (f32, f32), to: Place, who: Who) -> Vec<(f32, f32)> {
 /// したいことの好み。性格の違いはここと起きる時刻で決まる。
 fn taste(who: Who, action: Action) -> f32 {
     let list = match who {
-        Who::Mochi => [0.35, 0.0, 0.0, 0.25, 0.1, 0.0, 0.0],
+        Who::Mochi => [0.35, 0.0, 0.1, 0.25, 0.1, 0.0, 0.0],
         Who::Sora => [-0.3, 0.0, 0.1, 0.0, 0.0, 0.2, 0.35],
         Who::Tsumugi => [0.1, 0.0, -0.2, 0.0, 0.4, -0.1, 0.1],
         Who::Nami => [-0.2, 0.4, 0.3, 0.0, -0.1, 0.0, 0.0],
@@ -219,6 +230,7 @@ fn taste(who: Who, action: Action) -> f32 {
         Action::Sunbathe => 4,
         Action::Chat(_) => 5,
         Action::Walk => 6,
+        Action::Play(play) => return play.taste(who),
         Action::Idle | Action::Sleep => return 0.,
     };
     list[i]
@@ -246,12 +258,14 @@ impl World {
                 },
                 bubble: None,
                 thinking: 0.,
+                cheer: 0.,
                 facing_left: false,
                 place,
                 route: vec![],
                 plan: action,
                 left: 5. + who as usize as f32 * 4.,
                 last: Action::Idle,
+                played: None,
             }
         });
         let mut world = Self {
@@ -348,6 +362,12 @@ impl World {
         };
         self.snow = (self.snow + dt / 3600. * change).clamp(0., 1.);
         for who in Who::ALL {
+            // 天気が変わったら、合わない遊びはやめる
+            if let Action::Play(play) = self.get(who).plan
+                && !play.fits(self.weather, self.snow)
+            {
+                self.begin(who, Action::Idle);
+            }
             self.live(who, dt, &mut kinds);
         }
         if let Some(festival) = festival(clock.day) {
@@ -358,6 +378,11 @@ impl World {
                     self.enjoyed[who as usize] = clock.day;
                     kinds.push((who, EventKind::Enjoyed(festival)));
                 }
+            }
+        }
+        for (who, kind) in &kinds {
+            if matches!(kind, EventKind::Fished(true) | EventKind::Enjoyed(_)) {
+                self.edit(*who).cheer = 6.;
             }
         }
         let event = |(who, kind)| Event {
@@ -372,6 +397,7 @@ impl World {
     fn live(&mut self, who: Who, dt: f32, kinds: &mut Vec<(Who, EventKind)>) {
         let hour = self.clock.hour;
         let v = self.edit(who);
+        v.cheer = (v.cheer - dt).max(0.);
         if let Some(bubble) = &mut v.bubble {
             bubble.left -= dt;
             if bubble.left <= 0. {
@@ -394,7 +420,10 @@ impl World {
         change(&mut n.sleepy, 2.5, if resting { -1. } else { 0. }, 6.);
         change(&mut n.hungry, 2., doing(Action::Eat), 1.2);
         change(&mut n.lonely, 0.4, if chatting { -1. } else { 0. }, 0.5);
-        let fun = matches!(v.action, Action::Fish | Action::Farm | Action::Walk);
+        let fun = matches!(
+            v.action,
+            Action::Fish | Action::Farm | Action::Walk | Action::Play(_)
+        );
         change(&mut n.bored, 0.3, if fun || resting { -1. } else { 0. }, 4.);
 
         if v.thinking > 0. {
@@ -494,10 +523,14 @@ impl World {
             Action::Sunbathe => Some(EventKind::Sunbathed),
             Action::Chat(other) => Some(EventKind::Chatted(other)),
             Action::Walk => Some(EventKind::Walked),
+            Action::Play(play) => Some(EventKind::Played(play)),
             Action::Idle | Action::Sleep => None,
         };
         kinds.extend(kind.map(|kind| (who, kind)));
         self.edit(who).last = plan;
+        if let Action::Play(play) = plan {
+            self.edit(who).played = Some(play);
+        }
         let next = self.choose(who);
         self.begin(who, next);
     }
@@ -516,8 +549,19 @@ impl World {
             (Action::Eat, n.hungry * 0.9 + if meal { 0.3 } else { 0. }),
             (Action::Walk, n.bored * 0.6 - if rain { 0.3 } else { 0. }),
             (Action::Fish, n.bored * 0.6),
-            (Action::Farm, n.bored * 0.6 - if rain { 0.4 } else { 0. }),
+            (Action::Farm, n.bored * 0.6 + 0.05),
         ];
+        for play in Play::ALL {
+            let others = self.villagers.iter().filter(|o| o.who != who);
+            let taken = others
+                .filter(|o| {
+                    o.plan == Action::Play(play) || o.place == Place::Swing && play == Play::Swing
+                })
+                .count();
+            if play.fits(self.weather, self.snow) && taken < play.seats() {
+                list.push((Action::Play(play), n.bored * 0.6));
+            }
+        }
         if !self.weather.wet() && (7. ..18.).contains(&hour) {
             let sun = if self.weather == Weather::Sunny {
                 0.3
@@ -529,16 +573,21 @@ impl World {
         for other in Who::ALL {
             let there = self.get(other);
             let busy = matches!(there.plan, Action::Sleep | Action::Nap | Action::Chat(_));
+            // ブランコは 1 匹だけの場所
+            let busy = busy || there.place == Place::Swing;
             if other != who && !busy && there.route.is_empty() {
                 let close = f32::from(self.friendship[who as usize][other as usize]) / 400.;
                 list.push((Action::Chat(other), n.lonely * 0.7 + close));
             }
         }
+        let played = self.get(who).played.map(Action::Play);
         let mut best = (Action::Idle, f32::MIN);
         for (action, score) in list {
             let again = match (action, last) {
                 (Action::Chat(_), Action::Chat(_)) => 0.8,
                 (a, b) if a == b => 0.6,
+                // いつも同じ遊びにならないように
+                (a, _) if Some(a) == played => 0.4,
                 _ => 0.,
             };
             let score = score + taste(who, action) - again + self.rng.between(0., 0.4);
@@ -570,6 +619,9 @@ impl World {
                 let i = list.iter().position(|p| *p == here).unwrap_or(0);
                 list[(i + 1 + (roll * 4.) as usize) % 5]
             }
+            Action::Play(play) => play.place(),
+            // ブランコは、次の子のために空ける
+            Action::Idle if here == Place::Swing => Place::Plaza,
             Action::Idle => here,
         };
         let (low, high) = match action {
@@ -579,12 +631,13 @@ impl World {
             Action::Eat => (50., 90.),
             Action::Sunbathe => (120., 280.),
             Action::Walk => (5., 15.),
+            Action::Play(_) => (60., 150.),
             _ => (10., 28.),
         };
         let left = self.rng.between(low, high);
         let v = self.edit(who);
         (v.plan, v.left, v.place) = (action, left, place);
-        if action == Action::Idle && v.route.is_empty() {
+        if action == Action::Idle && place == here && v.route.is_empty() {
             v.action = Action::Idle;
             return;
         }
@@ -667,6 +720,82 @@ mod tests {
             let most = Who::ALL.iter().map(|w| seconds[*w as usize][i]).max();
             assert_eq!(Some(mine), most, "{who:?} {seconds:?}");
         }
+    }
+
+    /// 1 日の間に、誰がどの遊びをしたか。
+    fn plays(weather: Weather, seed: u64) -> HashSet<(Who, Play)> {
+        let mut w = World::new(at(8.), seed);
+        w.fixed = Some(weather);
+        w.snow = if weather == Weather::Snow { 1. } else { 0. };
+        let mut seen = HashSet::new();
+        live(&mut w, 8., 12., |w, _| {
+            for play in Play::ALL {
+                let now = w
+                    .villagers
+                    .iter()
+                    .filter(|v| v.action == Action::Play(play));
+                let now: Vec<_> = now.collect();
+                assert!(now.len() <= play.seats(), "{play:?}");
+                assert!(now.is_empty() || play.fits(w.weather, w.snow), "{play:?}");
+                assert!(now.iter().all(|v| v.place == play.place()));
+                seen.extend(now.iter().map(|v| (v.who, play)));
+            }
+            // ブランコには、1 匹しかいない
+            let near = w.villagers.iter().filter(|v| v.place == Place::Swing);
+            assert!(near.count() <= 1);
+        });
+        seen
+    }
+
+    #[test]
+    fn a_sunny_day_is_full_of_play() {
+        let seen: HashSet<_> = plays(Weather::Sunny, 2);
+        let kinds: HashSet<_> = seen.iter().map(|s| s.1).collect();
+        assert_eq!(kinds.len(), 5, "{seen:?}");
+        for who in Who::ALL {
+            assert!(seen.iter().filter(|s| s.0 == who).count() >= 3, "{seen:?}");
+        }
+    }
+
+    #[test]
+    fn rain_and_snow_have_their_own_play() {
+        assert!(plays(Weather::Rain, 2).contains(&(Who::Sora, Play::Puddle)));
+        assert!(plays(Weather::Snow, 2).contains(&(Who::Sora, Play::Snow)));
+    }
+
+    #[test]
+    fn a_change_of_weather_ends_the_play() {
+        for (play, before, after) in [
+            (Play::Swing, Weather::Sunny, Weather::Rain),
+            (Play::Puddle, Weather::Rain, Weather::Cloudy),
+        ] {
+            let mut w = World::new(at(12.), 2);
+            w.fixed = Some(before);
+            w.step(0.1, at(12.));
+            w.begin(Who::Sora, Action::Play(play));
+            w.fixed = Some(after);
+            w.step(0.1, at(12.));
+            assert_ne!(w.get(Who::Sora).plan, Action::Play(play));
+        }
+    }
+
+    #[test]
+    fn a_good_catch_is_a_joy() {
+        let mut w = World::new(at(9.), 4);
+        w.fixed = Some(Weather::Sunny);
+        let mut caught = 0;
+        live(&mut w, 9., 6., |w, events| {
+            for e in events.iter().filter(|e| e.kind == EventKind::Fished(true)) {
+                caught += 1;
+                assert!(w.get(e.who).cheer > 0.);
+            }
+        });
+        assert!(caught > 0);
+        for _ in 0..200 {
+            w.villagers.iter_mut().for_each(|v| v.left = 99.);
+            w.step(0.1, at(15.));
+        }
+        assert!(w.villagers.iter().all(|v| v.cheer == 0.));
     }
 
     #[test]

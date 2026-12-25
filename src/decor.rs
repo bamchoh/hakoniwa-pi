@@ -86,7 +86,7 @@ const DOORS: [(f32, f32); 4] = [(400., 455.), (760., 385.), (1160., 385.), (1510
 /// 広場と池のあいだの草地。
 const MAIN: (f32, f32) = (1035., 750.);
 /// 池の上の草地。
-const EAST: (f32, f32) = (1465., 668.);
+pub const EAST: (f32, f32) = (1500., 668.);
 
 /// 置く飾りと、足もとの位置。
 pub fn list(look: Look) -> Vec<(Decor, f32, f32)> {
@@ -108,7 +108,7 @@ pub fn list(look: Look) -> Vec<(Decor, f32, f32)> {
         Some(Festival::Carps) => add(Decor::Pole, EAST),
         Some(Festival::Stars) => add(Decor::Bamboo, EAST),
         Some(Festival::Fireworks) => {
-            add(Decor::Stall, EAST);
+            add(Decor::Stall, (EAST.0 + 35., EAST.1));
             add(Decor::Lanterns, (900., 512.));
         }
         Some(Festival::Moon) => add(Decor::Dumplings, MAIN),

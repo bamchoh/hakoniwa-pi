@@ -49,6 +49,7 @@ impl Card {
             Action::Eat => "もぐもぐ",
             Action::Sunbathe => "日なたぼっこ",
             Action::Chat(_) => "おしゃべり",
+            Action::Play(play) => play.name(),
         };
         let mood = if v.action == Action::Sleep {
             "すやすや"

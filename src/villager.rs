@@ -1,6 +1,8 @@
 //! 住人の名前、性格、今の様子。
 use serde::{Deserialize, Serialize};
 
+use crate::play::Play;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Who {
     Mochi,
@@ -29,6 +31,8 @@ pub enum Place {
     Pond,
     Plaza,
     Tree,
+    Swing,
+    Sandbox,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -42,6 +46,7 @@ pub enum Action {
     Eat,
     Sunbathe,
     Chat(Who),
+    Play(Play),
 }
 
 /// 0 で満ち足りていて、1 で一番つらい。
@@ -94,6 +99,8 @@ pub struct Villager {
     pub bubble: Option<Bubble>,
     /// ことばを考えている残り時間の上限 (秒)。0 なら考えていない。
     pub thinking: f32,
+    /// うれしいことがあって、喜んでいる残り時間 (秒)。
+    pub cheer: f32,
     pub facing_left: bool,
     /// 今いる、または向かっている場所。
     pub place: Place,
@@ -101,6 +108,8 @@ pub struct Villager {
     pub(crate) plan: Action,
     pub(crate) left: f32,
     pub(crate) last: Action,
+    /// 最後にした遊び。
+    pub(crate) played: Option<Play>,
 }
 
 impl Villager {
@@ -108,7 +117,7 @@ impl Villager {
     pub fn gear(&self, wet: bool) -> Gear {
         match self.action {
             _ if !wet || self.indoors() => Gear::None,
-            Action::Fish | Action::Farm => Gear::Raincoat,
+            Action::Fish | Action::Farm | Action::Play(_) => Gear::Raincoat,
             _ => Gear::Umbrella,
         }
     }
@@ -140,7 +149,7 @@ mod tests {
             assert_eq!(v.gear(true), Gear::Umbrella, "{action:?}");
             assert_eq!(v.gear(false), Gear::None);
         }
-        for action in [Action::Fish, Action::Farm] {
+        for action in [Action::Fish, Action::Farm, Action::Play(Play::Puddle)] {
             v.action = action;
             assert_eq!(v.gear(true), Gear::Raincoat, "{action:?}");
             assert_eq!(v.gear(false), Gear::None);
